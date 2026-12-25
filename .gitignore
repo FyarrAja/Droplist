@@ -1,0 +1,28 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/
+
+# Rust / Desktop
+desktop/target/
+desktop/dropfast.exe
+desktop/tubefast.exe
+desktop/*.old
+desktop/*.new
+desktop/*.bak
+desktop/.env
+desktop/signin-profile/
+
+# Android
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/build/
+android/app/build/
+android/**/*.apk
+android/**/*.aab
+android/**/*.jks
+android/**/*.keystore
+android/captures/

@@ -1,0 +1,1 @@
+- Songs no longer get stuck when one YouTube server stops responding

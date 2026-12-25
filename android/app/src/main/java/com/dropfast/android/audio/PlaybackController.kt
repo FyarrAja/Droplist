@@ -1,0 +1,516 @@
+package com.dropfast.android.audio
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.dropfast.android.data.DropfastStore
+import com.dropfast.android.data.InnerTubeClient
+import com.dropfast.android.model.EqPreset
+import com.dropfast.android.model.LyricsData
+import com.dropfast.android.model.RepeatMode
+import com.dropfast.android.model.StreamInfo
+import com.dropfast.android.model.TrackItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class PlaybackUiState(
+    val queue: List<TrackItem> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isLoading: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffle: Boolean = false,
+    val repeat: RepeatMode = RepeatMode.OFF,
+    val lyrics: LyricsData? = null,
+    val lyricsLoading: Boolean = false,
+    val sleepMinutesLeft: Int? = null,
+    val error: String? = null
+) {
+    val currentTrack: TrackItem? get() = queue.getOrNull(currentIndex)
+}
+
+class PlaybackController(
+    private val context: Context,
+    private val api: InnerTubeClient,
+    private val store: DropfastStore
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var mediaController: MediaController? = null
+    private var playJob: Job? = null
+    private var lyricsJob: Job? = null
+    private var radioJob: Job? = null
+    private var sleepJob: Job? = null
+    private var lastStream: StreamInfo? = null
+    private var triedFallbackForId: String = ""
+    private var retriedCurrentId: String = ""
+    private var pendingPlay: Pair<TrackItem, Long>? = null
+    private var unshuffledQueue: List<TrackItem> = emptyList()
+    private var lastSavedPosMs: Long = -1L
+
+    private val _state = MutableStateFlow(
+        PlaybackUiState(
+            queue = store.state.value.lastQueue,
+            currentIndex = store.state.value.lastIndex.takeIf { it in store.state.value.lastQueue.indices } ?: -1,
+            positionMs = store.state.value.lastPositionMs,
+            durationMs = store.state.value.lastQueue.getOrNull(store.state.value.lastIndex)?.parsedDurationMs() ?: 0L,
+            shuffle = store.state.value.shuffle,
+            repeat = store.state.value.repeat
+        )
+    )
+    val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    init {
+        connectService()
+        startPositionTicker()
+    }
+
+    private fun connectService() {
+        val token = SessionToken(context, ComponentName(context, DropfastPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener({
+            runCatching { future.get() }.getOrNull()?.let { mc ->
+                mediaController = mc
+                mc.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        _state.value = _state.value.copy(isPlaying = isPlaying)
+                        if (!isPlaying && _state.value.currentTrack != null) {
+                            store.saveQueue(_state.value.queue, _state.value.currentIndex, mc.currentPosition.coerceAtLeast(0L))
+                        }
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        val loading = playbackState == Player.STATE_BUFFERING
+                        val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                        _state.value = _state.value.copy(isLoading = loading, durationMs = dur)
+                        if (playbackState == Player.STATE_ENDED) {
+                            onTrackEnded()
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        val cur = _state.value.currentTrack ?: return
+                        val fallback = lastStream?.fallbackUrl
+                        if (!fallback.isNullOrBlank() && triedFallbackForId != cur.videoId) {
+                            triedFallbackForId = cur.videoId
+                            playDirectUrl(cur, fallback, lastStream?.loudnessGain ?: 1f, _state.value.positionMs)
+                        } else if (retriedCurrentId != cur.videoId) {
+                            retriedCurrentId = cur.videoId
+                            api.invalidateStream(cur.videoId)
+                            loadAndPlay(cur, _state.value.positionMs, forceRefresh = true)
+                        } else {
+                            _state.value = _state.value.copy(
+                                isLoading = false,
+                                isPlaying = false,
+                                error = "Gagal memutar ${cur.title}"
+                            )
+                        }
+                    }
+                })
+                DropfastPlaybackService.instance?.applyAudioEffects()
+                pendingPlay?.let { (track, pos) ->
+                    pendingPlay = null
+                    loadAndPlay(track, pos)
+                }
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun startPositionTicker() {
+        scope.launch {
+            var tick = 0
+            while (isActive) {
+                val mc = mediaController
+                val playing = mc != null && _state.value.currentTrack != null && mc.isPlaying
+                if (playing) {
+                    val pos = mc!!.currentPosition.coerceAtLeast(0L)
+                    val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    _state.value = _state.value.copy(positionMs = pos, durationMs = dur, isPlaying = true)
+                    tick += 1
+                    if (tick % 12 == 0 && kotlin.math.abs(pos - lastSavedPosMs) > 2000L) {
+                        lastSavedPosMs = pos
+                        store.saveQueue(_state.value.queue, _state.value.currentIndex, pos)
+                    }
+                    delay(400)
+                } else {
+                    // Slow down idle polling when paused to conserve battery & wakeups.
+                    delay(1200)
+                }
+            }
+        }
+    }
+
+    fun playFromList(items: List<TrackItem>, startIndex: Int, startPosMs: Long = 0L) {
+        val songs = items.filter { it.isSong }
+        if (songs.isEmpty()) return
+        val target = items.getOrNull(startIndex)?.takeIf { it.isSong } ?: songs.first()
+        val idx = songs.indexOfFirst { it.videoId == target.videoId }.coerceAtLeast(0)
+        val mc = mediaController
+        // Tapping the already-playing song from Home/Search/Collection must not wipe playback progress back to 0:00.
+        if (startPosMs == 0L && target.videoId == _state.value.currentTrack?.videoId && mc != null && mc.mediaItemCount > 0) {
+            if (!mc.isPlaying) mc.play()
+            return
+        }
+        unshuffledQueue = songs
+        val activeQueue = if (_state.value.shuffle) {
+            listOf(target) + songs.filterNot { it.videoId == target.videoId }.shuffled()
+        } else songs
+        val activeIdx = if (_state.value.shuffle) 0 else idx
+
+        _state.value = _state.value.copy(
+            queue = activeQueue,
+            currentIndex = activeIdx,
+            durationMs = target.parsedDurationMs(),
+            positionMs = startPosMs,
+            error = null
+        )
+        triedFallbackForId = ""
+        retriedCurrentId = ""
+        loadAndPlay(activeQueue[activeIdx], startPosMs)
+        ensureRadioTail()
+    }
+
+    fun playQueueIndex(index: Int) {
+        val q = _state.value.queue
+        if (index !in q.indices) return
+        val target = q[index]
+        _state.value = _state.value.copy(
+            currentIndex = index,
+            durationMs = target.parsedDurationMs(),
+            positionMs = 0L,
+            error = null
+        )
+        triedFallbackForId = ""
+        retriedCurrentId = ""
+        loadAndPlay(target, 0L)
+        ensureRadioTail()
+    }
+
+    fun addToQueueNext(track: TrackItem) {
+        if (!track.isSong) return
+        val cur = _state.value
+        if (cur.queue.isEmpty()) {
+            playFromList(listOf(track), 0)
+            return
+        }
+        val list = cur.queue.toMutableList()
+        val insertAt = (cur.currentIndex + 1).coerceIn(0, list.size)
+        list.add(insertAt, track)
+        _state.value = cur.copy(queue = list)
+        store.saveQueue(list, cur.currentIndex, cur.positionMs)
+    }
+
+    fun removeFromQueue(index: Int) {
+        val cur = _state.value
+        if (index !in cur.queue.indices) return
+        val list = cur.queue.toMutableList()
+        list.removeAt(index)
+        val newIdx = when {
+            list.isEmpty() -> -1
+            index < cur.currentIndex -> cur.currentIndex - 1
+            index == cur.currentIndex -> cur.currentIndex.coerceAtMost(list.lastIndex)
+            else -> cur.currentIndex
+        }
+        _state.value = cur.copy(queue = list, currentIndex = newIdx)
+        store.saveQueue(list, newIdx, cur.positionMs)
+        if (index == cur.currentIndex && newIdx in list.indices) {
+            loadAndPlay(list[newIdx], 0L)
+        } else if (list.isEmpty()) {
+            mediaController?.stop()
+        }
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        val cur = _state.value
+        if (from !in cur.queue.indices || to !in cur.queue.indices || from == to) return
+        val list = cur.queue.toMutableList()
+        val moved = list.removeAt(from)
+        list.add(to, moved)
+        val newIdx = when (cur.currentIndex) {
+            from -> to
+            in (from + 1)..to -> cur.currentIndex - 1
+            in to until from -> cur.currentIndex + 1
+            else -> cur.currentIndex
+        }
+        _state.value = cur.copy(queue = list, currentIndex = newIdx)
+        store.saveQueue(list, newIdx, cur.positionMs)
+    }
+
+    private fun playDirectUrl(track: TrackItem, url: String, gain: Float, seekMs: Long) {
+        val mc = mediaController ?: return
+        val meta = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.displayArtist)
+            .setArtworkUri(track.thumb.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setMediaId(track.videoId)
+            .setUri(url)
+            .setMediaMetadata(meta)
+            .build()
+        mc.setMediaItem(mediaItem, seekMs)
+        mc.volume = if (store.state.value.normalizeVolume) gain.coerceIn(0.78f, 1.0f) else 1.0f
+        mc.prepare()
+        mc.play()
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    private fun loadAndPlay(track: TrackItem, seekMs: Long, forceRefresh: Boolean = false) {
+        playJob?.cancel()
+        _state.value = _state.value.copy(isLoading = true, error = null, positionMs = seekMs)
+        store.pushHistory(track)
+        store.saveQueue(_state.value.queue, _state.value.currentIndex, seekMs)
+
+        if (mediaController == null) {
+            pendingPlay = track to seekMs
+            return
+        }
+
+        playJob = scope.launch {
+            val res = api.resolveStream(track.videoId, forceRefresh = forceRefresh)
+            res.onSuccess { stream ->
+                lastStream = stream
+                if (mediaController == null) {
+                    pendingPlay = track to seekMs
+                    return@onSuccess
+                }
+                playDirectUrl(track, stream.url, stream.loudnessGain, seekMs)
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    durationMs = stream.durationMs.takeIf { it > 0L } ?: _state.value.durationMs
+                )
+                // Fetch lyrics and prefetch upcoming tracks only after playback begins so start latency stays low.
+                fetchLyrics(track)
+                prefetchUpcoming()
+            }.onFailure { err ->
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    isPlaying = false,
+                    error = err.message ?: "Gagal memuat lagu"
+                )
+            }
+        }
+    }
+
+    private fun prefetchUpcoming() {
+        val cur = _state.value
+        val nextIds = listOf(cur.currentIndex + 1, cur.currentIndex + 2)
+            .mapNotNull { cur.queue.getOrNull(it)?.videoId }
+            .filter { it.isNotBlank() }
+        if (nextIds.isEmpty()) return
+        scope.launch {
+            for (id in nextIds) {
+                runCatching { api.resolveStream(id, forceRefresh = false) }
+            }
+        }
+    }
+
+    private fun fetchLyrics(track: TrackItem) {
+        lyricsJob?.cancel()
+        _state.value = _state.value.copy(lyrics = null, lyricsLoading = true)
+        lyricsJob = scope.launch {
+            val durSec = (track.parsedDurationMs() / 1000L).takeIf { it > 0L }
+                ?: (_state.value.durationMs / 1000L).coerceAtLeast(0L)
+            val res = api.lyrics(track, durSec)
+            if (_state.value.currentTrack?.videoId == track.videoId) {
+                _state.value = _state.value.copy(lyrics = res.getOrNull(), lyricsLoading = false)
+            }
+        }
+    }
+
+    private fun ensureRadioTail() {
+        if (!store.state.value.autoRadio) return
+        val cur = _state.value
+        val track = cur.currentTrack ?: return
+        if (cur.queue.size - cur.currentIndex > 2) return
+        if (radioJob?.isActive == true) return
+        radioJob = scope.launch {
+            api.radio(track.videoId).onSuccess { more ->
+                val latest = _state.value
+                val existingIds = latest.queue.map { it.videoId }.toSet()
+                val unique = more.filter { it.videoId !in existingIds }.take(15)
+                if (unique.isNotEmpty()) {
+                    val nextQ = latest.queue + unique
+                    _state.value = latest.copy(queue = nextQ)
+                    store.saveQueue(nextQ, latest.currentIndex, latest.positionMs)
+                }
+            }
+        }
+    }
+
+    private fun onTrackEnded() {
+        val cur = _state.value
+        when (cur.repeat) {
+            RepeatMode.ONE -> {
+                mediaController?.seekTo(0L)
+                mediaController?.play()
+            }
+            RepeatMode.ALL -> {
+                if (cur.queue.isNotEmpty()) {
+                    playQueueIndex((cur.currentIndex + 1) % cur.queue.size)
+                }
+            }
+            RepeatMode.OFF -> {
+                if (cur.currentIndex + 1 < cur.queue.size) {
+                    playQueueIndex(cur.currentIndex + 1)
+                } else {
+                    _state.value = cur.copy(isPlaying = false)
+                }
+            }
+        }
+    }
+
+    fun toggleLikeWithSync(track: TrackItem) {
+        val nowLiked = store.toggleLike(track)
+        if (track.isSong && store.state.value.cookieHeader.isNotBlank()) {
+            scope.launch {
+                api.rate(track.videoId, nowLiked)
+            }
+        }
+    }
+
+    fun togglePlayPause() {
+        val mc = mediaController
+        val cur = _state.value.currentTrack ?: return
+        if (mc == null || mc.mediaItemCount == 0) {
+            loadAndPlay(cur, _state.value.positionMs)
+        } else if (mc.isPlaying) {
+            mc.pause()
+        } else {
+            mc.play()
+        }
+    }
+
+    fun seekTo(ms: Long) {
+        val target = ms.coerceIn(0L, _state.value.durationMs.coerceAtLeast(ms))
+        mediaController?.seekTo(target)
+        _state.value = _state.value.copy(positionMs = target)
+    }
+
+    fun next() {
+        val cur = _state.value
+        if (cur.queue.isEmpty()) return
+        playQueueIndex((cur.currentIndex + 1) % cur.queue.size)
+    }
+
+    fun previous() {
+        val cur = _state.value
+        if (cur.positionMs > 3000L) {
+            seekTo(0L)
+            return
+        }
+        if (cur.queue.isEmpty()) return
+        playQueueIndex(if (cur.currentIndex > 0) cur.currentIndex - 1 else cur.queue.lastIndex)
+    }
+
+    fun toggleShuffle() {
+        val cur = _state.value
+        val nextShuffle = !cur.shuffle
+        store.setShuffle(nextShuffle)
+        val active = cur.currentTrack
+        val newQueue = if (nextShuffle && active != null) {
+            if (unshuffledQueue.isEmpty()) unshuffledQueue = cur.queue
+            listOf(active) + cur.queue.filterNot { it.videoId == active.videoId }.shuffled()
+        } else if (unshuffledQueue.isNotEmpty()) {
+            unshuffledQueue
+        } else cur.queue
+        val newIdx = active?.let { a -> newQueue.indexOfFirst { it.videoId == a.videoId }.takeIf { it >= 0 } } ?: 0
+        _state.value = cur.copy(shuffle = nextShuffle, queue = newQueue, currentIndex = newIdx)
+        store.saveQueue(newQueue, newIdx, cur.positionMs)
+    }
+
+    fun cycleRepeat() {
+        val next = when (_state.value.repeat) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        store.setRepeat(next)
+        _state.value = _state.value.copy(repeat = next)
+    }
+
+    fun setEqPreset(preset: EqPreset) {
+        store.setEqPreset(preset)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setCustomBand(idx: Int, db: Float) {
+        store.setCustomBand(idx, db)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setBassBoost(enabled: Boolean, strength: Int = store.state.value.bassStrength) {
+        store.setBassBoost(enabled, strength)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSpatialAudio(enabled: Boolean) {
+        store.setSpatialAudio(enabled)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setNormalizeVolume(enabled: Boolean) {
+        store.setNormalizeVolume(enabled)
+        val gain = lastStream?.loudnessGain ?: 1.0f
+        mediaController?.volume = if (enabled) gain.coerceIn(0.78f, 1.0f) else 1.0f
+    }
+
+    fun setPreferHighQuality(enabled: Boolean) {
+        store.setPreferHighQuality(enabled)
+        api.clearStreamCache()
+    }
+
+    fun setAutoRadio(enabled: Boolean) {
+        store.setAutoRadio(enabled)
+        if (enabled) ensureRadioTail()
+    }
+
+    fun clearStreamCache() {
+        api.clearStreamCache()
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        if (minutes == null || minutes <= 0) {
+            _state.value = _state.value.copy(sleepMinutesLeft = null)
+            return
+        }
+        _state.value = _state.value.copy(sleepMinutesLeft = minutes)
+        sleepJob = scope.launch {
+            for (left in minutes downTo 1) {
+                _state.value = _state.value.copy(sleepMinutesLeft = left)
+                delay(60_000L)
+            }
+            mediaController?.pause()
+            _state.value = _state.value.copy(sleepMinutesLeft = null)
+        }
+    }
+
+    fun clearError() {
+        _state.value = _state.value.copy(error = null)
+    }
+
+    fun release() {
+        playJob?.cancel()
+        lyricsJob?.cancel()
+        radioJob?.cancel()
+        sleepJob?.cancel()
+        mediaController?.release()
+        mediaController = null
+    }
+}

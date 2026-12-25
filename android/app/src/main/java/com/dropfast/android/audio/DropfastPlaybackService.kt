@@ -1,0 +1,175 @@
+package com.dropfast.android.audio
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import com.dropfast.android.DropfastApp
+import com.dropfast.android.MainActivity
+import com.dropfast.android.model.EqPreset
+
+class DropfastPlaybackService : MediaSessionService() {
+    private var player: ExoPlayer? = null
+    private var mediaSession: MediaSession? = null
+    private val dsp = DropfastDspProcessor()
+    private var audioManager: AudioManager? = null
+
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = applyAudioEffects()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = applyAudioEffects()
+    }
+
+    companion object {
+        private const val PLAYER_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+        @Volatile
+        var instance: DropfastPlaybackService? = null
+            private set
+
+        @Volatile
+        var isSpeakerRoute: Boolean = true
+            private set
+    }
+
+    private fun detectSpeakerRoute(): Boolean {
+        val am = audioManager ?: return true
+        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val hasExternal = outputs.any { dev ->
+            when (dev.type) {
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_BLE_HEADSET,
+                AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_USB_DEVICE,
+                AudioDeviceInfo.TYPE_AUX_LINE -> true
+                else -> false
+            }
+        }
+        return !hasExternal
+    }
+
+    @OptIn(UnstableApi::class)
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        audioManager?.registerAudioDeviceCallback(deviceCallback, Handler(Looper.getMainLooper()))
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(PLAYER_UA)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Origin" to "https://music.youtube.com",
+                    "Referer" to "https://music.youtube.com/"
+                )
+            )
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(16_000)
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(dsp))
+                    .build()
+            }
+        }
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        // Fast 400ms startup buffer eliminates sluggish playback start when tapping or skipping tracks.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 45_000, 400, 1200)
+            .build()
+
+        val exo = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        mediaSession = MediaSession.Builder(this, exo)
+            .setSessionActivity(openAppIntent)
+            .build()
+        player = exo
+        applyAudioEffects()
+    }
+
+    fun applyAudioEffects() {
+        val app = application as? DropfastApp ?: return
+        val lib = app.store.state.value
+        val speaker = detectSpeakerRoute()
+        isSpeakerRoute = speaker
+        dsp.updateConfig(
+            bandsDb = lib.resolvedBands7(),
+            preampDb = lib.eqPreset.preampDb,
+            bassBoost = lib.bassBoost,
+            bassStrength = lib.bassStrength,
+            spatialAudio = lib.spatialAudio,
+            autoAdaptive = lib.eqPreset == EqPreset.AUTO,
+            speakerOutput = speaker
+        )
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val exo = player
+        if (exo == null || !exo.playWhenReady || exo.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        audioManager?.unregisterAudioDeviceCallback(deviceCallback)
+        instance = null
+        mediaSession?.run {
+            player.release()
+            release()
+        }
+        mediaSession = null
+        player = null
+        super.onDestroy()
+    }
+}
