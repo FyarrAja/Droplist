@@ -51,7 +51,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1315,7 +1317,17 @@ private fun GoogleSignInOverlay(
 ) {
     val loginUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
     var progress by remember { mutableIntStateOf(0) }
+    var currentUrl by remember { mutableStateOf(loginUrl) }
     var captured by remember { mutableStateOf(false) }
+    val hostLabel = remember(currentUrl) {
+        runCatching { java.net.URI(currentUrl).host.orEmpty() }.getOrDefault("").lowercase()
+    }
+    val isTrustedHost = currentUrl.startsWith("https://") && (
+        hostLabel == "accounts.google.com" ||
+            hostLabel == "music.youtube.com" ||
+            hostLabel.endsWith(".google.com") ||
+            hostLabel.endsWith(".youtube.com")
+        )
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1328,12 +1340,56 @@ private fun GoogleSignInOverlay(
                 .fillMaxWidth()
                 .background(DropfastColors.Raised)
                 .border(0.6.dp, Color(0x20FFFFFF))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Login YouTube Music", style = MaterialTheme.typography.titleMedium, color = DropfastColors.Text)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF101218))
+                    .border(0.8.dp, if (isTrustedHost) Color(0x444EC286) else Color(0x66F59E0B), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = if (isTrustedHost) Icons.Rounded.Lock else Icons.Rounded.WarningAmber,
+                    contentDescription = if (isTrustedHost) "HTTPS terverifikasi" else "Domain luar",
+                    tint = if (isTrustedHost) Color(0xFF4EC286) else DropfastColors.WarnAmber,
+                    modifier = Modifier.size(15.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = hostLabel.ifBlank { "accounts.google.com" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DropfastColors.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isTrustedHost) "Situs resmi Google · HTTPS" else "Halaman pihak ketiga",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isTrustedHost) Color(0xFF8CD9B0) else DropfastColors.WarnAmber,
+                        maxLines = 1
+                    )
+                }
+            }
             DropfastCloseButton(onClick = onDismiss)
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF12141B))
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "Opsional untuk sinkron playlist & liked. Password hanya masuk ke Google; Dropfast hanya menyimpan sesi lokal di HP ini.",
+                style = MaterialTheme.typography.labelSmall,
+                color = DropfastColors.Muted,
+                lineHeight = 15.sp
+            )
         }
         if (progress in 1..99) {
             LinearProgressIndicator(
@@ -1357,7 +1413,12 @@ private fun GoogleSignInOverlay(
                         }
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            if (!url.isNullOrBlank()) currentUrl = url
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
+                            if (!url.isNullOrBlank()) currentUrl = url
                             if (!captured && url != null && url.startsWith("https://music.youtube.com")) {
                                 val cm = CookieManager.getInstance()
                                 val cookie = cm.getCookie("https://music.youtube.com").orEmpty()

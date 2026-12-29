@@ -7886,9 +7886,15 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
     let manual_id = Id::new("sign-in-manual-open");
     let mut show_manual = ctx.data(|data| data.get_temp::<bool>(manual_id).unwrap_or(false));
     let frame = Frame::new()
-        .fill(GLASS_MODAL)
-        .stroke(Stroke::new(1.0, GLASS_RIM))
+        .fill(Color32::from_rgb(17, 18, 23))
+        .stroke(Stroke::new(1.0_f32, veil(0.16)))
         .corner_radius(20)
+        .shadow(Shadow {
+            offset: [0, 16],
+            blur: 40,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 195),
+        })
         .inner_margin(Margin::same(28));
     let modal = egui::Modal::new(Id::new("sign-in-dialog"))
         .frame(frame)
@@ -7918,10 +7924,10 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.add_space(10.0);
             paragraph(
                 ui,
-                "Opens your default browser in a separate window. Sign in to Google once and it closes automatically.",
+                "Opens your real browser window on accounts.google.com. Dropfast never sees your password, and the window closes automatically once signed in.",
                 sans(12.5),
                 FAINT,
-                2,
+                3,
             );
 
             if has_other_browsers {
@@ -8312,8 +8318,74 @@ fn lyric_heights_key(track: Option<&str>, width: i32, romanized: bool, translate
     Id::new(("lyrics-heights", track, width, romanized, translated_into, lines))
 }
 
+fn song_vibe_palette(item: Option<&Item>) -> [Color32; 4] {
+    let text = item
+        .map(|it| format!("{} {}", it.title, it.subtitle).to_ascii_lowercase())
+        .unwrap_or_default();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    if has(&["shade", "night", "dark", "rain", "blue", "sad", "moon", "midnight", "alone", "cry", "cold"]) {
+        [rgb(0xB4C6FF), rgb(0xE3DCFF), rgb(0xF2F5FA), rgb(0xC2E2F0)]
+    } else if has(&["love", "rose", "heart", "pink", "crush", "kiss", "sweet", "darling", "baby", "valentine"]) {
+        [rgb(0xFFB8CC), rgb(0xFFDFC7), rgb(0xFFF2F6), rgb(0xDDC8FF)]
+    } else if has(&["golden", "sun", "summer", "fire", "warm", "orange", "happy", "bright", "dance", "party"]) {
+        [rgb(0xFFDC96), rgb(0xFFC8B0), rgb(0xFFF7EC), rgb(0xD8DDF0)]
+    } else if has(&["chill", "lofi", "green", "forest", "mint", "ocean", "wave", "calm", "sleep", "breeze"]) {
+        [rgb(0xC4E0DE), rgb(0xDDE6F5), rgb(0xF4F7F6), rgb(0xEBDFCC)]
+    } else if has(&["phonk", "bass", "drift", "blood", "hell", "rage", "hard", "red"]) {
+        [rgb(0xFFB0AC), rgb(0xFFD8C8), rgb(0xF6F2F2), rgb(0xCBD4EC)]
+    } else {
+        [rgb(0xC8D2F2), rgb(0xE6DCF4), rgb(0xF5F4F2), rgb(0xEBDCCB)]
+    }
+}
+
+fn paint_feathered_galley(
+    painter: &egui::Painter,
+    outer_clip: Rect,
+    origin: Pos2,
+    galley: &Arc<Galley>,
+    color: Color32,
+    progress: f32,
+    edge_fade: f32,
+) {
+    let feather = 20.0_f32;
+    let total_w: f32 = galley.rows.iter().map(|row| row.size.x.max(1.0)).sum::<f32>().max(1.0);
+    let mut target_px = (total_w + feather) * progress.clamp(0.0, 1.0);
+    for row in &galley.rows {
+        let row_w = row.size.x.max(1.0);
+        let fill_w = target_px.clamp(0.0, row_w + feather);
+        if fill_w > 0.5 {
+            let row_top = origin.y + row.rect().min.y - 2.0;
+            let row_h = row.rect().height() + 4.0;
+            let row_left = origin.x + row.rect().min.x - 1.0;
+            let solid_end = (fill_w - feather).clamp(0.0, row_w + 2.0);
+            if solid_end > 0.5 {
+                let solid_rect = Rect::from_min_size(pos2(row_left, row_top), vec2(solid_end, row_h));
+                painter
+                    .with_clip_rect(outer_clip.intersect(solid_rect))
+                    .galley_with_override_text_color(origin, galley.clone(), color.gamma_multiply(edge_fade));
+            }
+            for (step, alpha) in [(0.0, 0.86), (5.0, 0.66), (10.0, 0.46), (15.0, 0.24)] {
+                let x0 = (fill_w - feather + step).max(0.0);
+                let x1 = (x0 + 5.0).min(row_w + 2.0);
+                if x1 > x0 + 0.2 && x0 < row_w + 2.0 {
+                    let band = Rect::from_min_size(pos2(row_left + x0, row_top), vec2(x1 - x0, row_h));
+                    painter
+                        .with_clip_rect(outer_clip.intersect(band))
+                        .galley_with_override_text_color(origin, galley.clone(), color.gamma_multiply(alpha * edge_fade));
+                }
+            }
+        }
+        target_px -= row_w;
+        if target_px <= 0.0 {
+            break;
+        }
+    }
+}
+
 fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
-    let current_id = app.now_playing().map(|item| item.video_id.as_str());
+    let current_item = app.now_playing();
+    let current_id = current_item.map(|item| item.video_id.as_str());
+    let palette = song_vibe_palette(current_item);
     let matched = app.lyrics.as_ref().filter(|(id, _)| Some(id.as_str()) == current_id);
     let lyrics = match matched.map(|(_, words)| words) {
         Some(Words::Ready(lyrics)) => lyrics,
@@ -8390,46 +8462,73 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             measured.push(0.0);
             continue;
         }
-        let layout = |ui: &Ui| {
+        let current = sung == Some(index);
+        let lead_tone = palette[index % palette.len()];
+        let tail_tone = palette[(index + 1) % palette.len()];
+        let layout = |ui: &Ui, is_active: bool| {
             let text_w = (width - 24.0).max(40.0);
-            let galley = fit(ui, line, bold(LYRIC_SIZE), TEXT, text_w, 4);
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (galley, tail_galley, lead_ratio) = if is_active && lyrics.synced {
+                match index % 4 {
+                    0 if words.len() >= 3 => {
+                        let lead_text = words[..words.len() - 1].join(" ").to_uppercase();
+                        let tail_text = words[words.len() - 1].to_lowercase();
+                        let lg = fit(ui, &lead_text, display(33.0), lead_tone, text_w, 4);
+                        let tg = fit(ui, &tail_text, bold(24.0), tail_tone, text_w, 2);
+                        let ratio = (words.len() - 1) as f32 / words.len() as f32;
+                        (lg, Some(tg), ratio)
+                    }
+                    1 => (fit(ui, line, medium(22.0), lead_tone, text_w, 4), None, 1.0),
+                    2 => (fit(ui, line, bold(21.5), tail_tone, text_w, 4), None, 1.0),
+                    _ => (fit(ui, &line.to_uppercase(), display(32.0), lead_tone, text_w, 4), None, 1.0),
+                }
+            } else {
+                let inactive_font = if lyrics.synced { medium(15.5) } else { medium(17.5) };
+                (fit(ui, line, inactive_font, TEXT, text_w, 4), None, 1.0)
+            };
             let reading = lyrics
                 .romanized
                 .get(index)
                 .and_then(Option::as_deref)
                 .filter(|_| romanized)
-                .map(|reading| fit(ui, reading, sans(15.0), TEXT, text_w, 3));
+                .map(|reading| fit(ui, reading, sans(14.0), TEXT, text_w, 3));
             let meaning = translations
                 .and_then(|lines| lines.get(index))
                 .and_then(Option::as_deref)
-                .map(|meaning| fit(ui, meaning, sans(15.0), TEXT, text_w, 3));
+                .map(|meaning| fit(ui, meaning, sans(14.0), TEXT, text_w, 3));
+            let tail_h = tail_galley.as_ref().map_or(0.0, |tg| tg.size().y + 1.0);
             let height = galley.size().y
+                + tail_h
                 + reading.as_ref().map_or(0.0, |reading| reading.size().y + 2.0)
                 + meaning.as_ref().map_or(0.0, |meaning| meaning.size().y + 2.0)
-                + 16.0;
-            (galley, reading, meaning, height)
+                + if is_active && lyrics.synced { 22.0 } else { 14.0 };
+            (galley, tail_galley, lead_ratio, reading, meaning, height)
         };
-        let remembered = known.as_ref().and_then(|heights| heights.get(index)).copied();
+        let remembered = (!current).then(|| known.as_ref().and_then(|heights| heights.get(index)).copied()).flatten();
         let (rect, response, parts) = match remembered {
             Some(height) => {
                 let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
-                let parts = ui.is_rect_visible(rect).then(|| layout(ui));
+                let parts = ui.is_rect_visible(rect).then(|| layout(ui, false));
                 (rect, response, parts)
             }
             None => {
-                let parts = layout(ui);
-                let (rect, response) = ui.allocate_exact_size(vec2(width, parts.3), sense);
+                let parts = layout(ui, current);
+                let (rect, response) = ui.allocate_exact_size(vec2(width, parts.5), sense);
                 (rect, response, Some(parts))
             }
         };
-        measured.push(rect.height());
-        let current = sung == Some(index);
+        if !current {
+            measured.push(rect.height());
+        } else {
+            measured.push(known.as_ref().and_then(|h| h.get(index)).copied().unwrap_or(rect.height()));
+        }
         if current && moved && !manual {
             let lower = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y + view.height() * 0.24));
             ui.scroll_to_rect(lower, Some(Align::Center));
         }
-        let Some((galley, reading, meaning, _)) = parts else { continue };
-        let line_height = galley.size().y;
+        let Some((galley, tail_galley, lead_ratio, reading, meaning, _)) = parts else { continue };
+        let tail_height = tail_galley.as_ref().map_or(0.0, |tg| tg.size().y + 1.0);
+        let line_height = galley.size().y + tail_height;
         let reading_height = reading.as_ref().map_or(0.0, |reading| reading.size().y + 2.0);
         let lit = ui
             .ctx()
@@ -8440,72 +8539,42 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         let depth = match sung.filter(|_| lyrics.synced) {
             Some(active_idx) => match index.abs_diff(active_idx) {
                 0 => 1.0,
-                1 => 0.48,
+                1 => 0.54,
                 2 => 0.30,
-                _ => 0.18,
+                _ => 0.16,
             },
-            None => 0.78,
+            None => 0.86,
         };
-        let shift_x = 5.0 * lit + 3.0 * hover * (1.0 - lit);
-        let lift_y = -1.5 * lit;
+        let shift_x = 4.0 * lit + 3.0 * hover * (1.0 - lit);
         let pill_rect = rect.shrink2(vec2(2.0, 2.0));
-        if lit > 0.01 && lyrics.synced {
-            ui.painter().rect(
-                pill_rect,
-                12.0,
-                veil(0.07 * lit * edge_fade),
-                Stroke::new(1.0, veil(0.10 * lit * edge_fade)),
-                StrokeKind::Inside,
-            );
-        } else if hover > 0.01 {
-            ui.painter().rect_filled(pill_rect, 12.0, veil(0.045 * hover * edge_fade));
+        if hover > 0.01 && !current {
+            ui.painter().rect_filled(pill_rect, 10.0, veil(0.04 * hover * edge_fade));
+        } else if lit > 0.01 && lyrics.synced {
+            ui.painter().rect_filled(pill_rect, 12.0, veil(0.03 * lit * edge_fade));
         }
-        let text_origin = rect.min + vec2(shift_x + 8.0, 8.0 + lift_y);
+        let text_origin = rect.min + vec2(shift_x + 8.0, if current && lyrics.synced { 10.0 } else { 7.0 });
         let base_alpha = (depth + (1.0 - depth) * lit.max(0.45 * hover)) * edge_fade;
-        let dim_ink = TEXT.gamma_multiply(if current && lyrics.synced { 0.34 * edge_fade } else { base_alpha });
-        ui.painter().galley_with_override_text_color(text_origin, galley.clone(), dim_ink);
+        let active_tone = if index % 4 == 2 { tail_tone } else { lead_tone };
         if current && lyrics.synced {
             let next_start = lyrics.lines.get(index + 1).map_or(start.saturating_add(4500), |(t, _)| *t);
             let span = next_start.saturating_sub(*start).max(500) as f32;
             let progress = ((position.saturating_sub(*start)) as f32 / span).clamp(0.0, 1.0);
-            // Smooth feathered sweep across each visual row so highlights glide softly instead of hard-chopping letters.
-            let feather = 18.0_f32;
-            let total_w: f32 = galley.rows.iter().map(|row| row.size.x.max(1.0)).sum::<f32>().max(1.0);
-            let mut target_px = (total_w + feather) * progress;
-            let outer_clip = ui.clip_rect().intersect(pill_rect.expand2(vec2(0.0, 2.0)));
-            for row in &galley.rows {
-                let row_w = row.size.x.max(1.0);
-                let fill_w = target_px.clamp(0.0, row_w + feather);
-                if fill_w > 0.5 {
-                    let row_top = text_origin.y + row.rect().min.y - 1.0;
-                    let row_h = row.rect().height() + 2.0;
-                    let row_left = text_origin.x + row.rect().min.x - 1.0;
-                    let solid_end = (fill_w - feather).clamp(0.0, row_w + 2.0);
-                    if solid_end > 0.5 {
-                        let solid_rect = Rect::from_min_size(pos2(row_left, row_top), vec2(solid_end, row_h));
-                        ui.painter()
-                            .with_clip_rect(outer_clip.intersect(solid_rect))
-                            .galley_with_override_text_color(text_origin, galley.clone(), TEXT.gamma_multiply(edge_fade));
-                    }
-                    for (step, alpha) in [(0.0, 0.84), (4.5, 0.64), (9.0, 0.44), (13.5, 0.24)] {
-                        let x0 = (fill_w - feather + step).max(0.0);
-                        let x1 = (x0 + 4.5).min(row_w + 2.0);
-                        if x1 > x0 + 0.2 && x0 < row_w + 2.0 {
-                            let band = Rect::from_min_size(pos2(row_left + x0, row_top), vec2(x1 - x0, row_h));
-                            ui.painter()
-                                .with_clip_rect(outer_clip.intersect(band))
-                                .galley_with_override_text_color(text_origin, galley.clone(), TEXT.gamma_multiply(alpha * edge_fade));
-                        }
-                    }
-                }
-                target_px -= row_w;
-                if target_px <= 0.0 {
-                    break;
-                }
+            let outer_clip = ui.clip_rect().intersect(rect.expand2(vec2(4.0, 4.0)));
+            let lead_dim = active_tone.gamma_multiply(0.34 * edge_fade);
+            ui.painter().galley_with_override_text_color(text_origin, galley.clone(), lead_dim);
+            let lead_prog = (progress / lead_ratio.max(0.01)).clamp(0.0, 1.0);
+            paint_feathered_galley(ui.painter(), outer_clip, text_origin, &galley, active_tone, lead_prog, edge_fade);
+            if let Some(tg) = tail_galley {
+                let tail_origin = text_origin + vec2(0.0, galley.size().y + 1.0);
+                ui.painter().galley_with_override_text_color(tail_origin, tg.clone(), tail_tone.gamma_multiply(0.36 * edge_fade));
+                let tail_prog = ((progress - lead_ratio) / (1.0 - lead_ratio).max(0.01)).clamp(0.0, 1.0);
+                paint_feathered_galley(ui.painter(), outer_clip, tail_origin, &tg, tail_tone, tail_prog, edge_fade);
             }
             if app.playing() {
                 ui.ctx().request_repaint_after(Duration::from_millis(33));
             }
+        } else {
+            ui.painter().galley_with_override_text_color(text_origin, galley.clone(), TEXT.gamma_multiply(base_alpha));
         }
         let ink = TEXT.gamma_multiply(base_alpha);
         if let Some(reading) = reading {
@@ -8545,8 +8614,8 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             }
             .as_shape(pill, 18.0),
         );
-        painter.rect_filled(pill, 18.0, GLASS_MODAL.lerp_to_gamma(Color32::WHITE, 0.08 * hover));
-        painter.rect_stroke(pill, 18.0, Stroke::new(1.0, GLASS_RIM), StrokeKind::Inside);
+        painter.rect_filled(pill, 18.0, Color32::from_rgb(20, 21, 26).lerp_to_gamma(Color32::WHITE, 0.08 * hover));
+        painter.rect_stroke(pill, 18.0, Stroke::new(1.0, veil(0.18)), StrokeKind::Inside);
         painter.text(
             pill.center() + vec2(8.0, 0.0),
             Align2::CENTER_CENTER,
@@ -9554,36 +9623,165 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
     if app.notes.is_empty() || app.expanded {
         return;
     }
+    let card_w = 392.0;
+    let inner_w = card_w - 36.0;
+    let mut general = Vec::new();
+    let mut android = Vec::new();
+    let cap_first = |s: &str| {
+        let mut chars = s.chars();
+        match chars.next() {
+            Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
+        }
+    };
+    for note in &app.notes {
+        if let Some(rest) = note.strip_prefix("Android:").map(str::trim) {
+            android.push(cap_first(rest));
+        } else {
+            general.push(cap_first(note.trim()));
+        }
+    }
+    let note_icon = |text: &str| {
+        let low = text.to_ascii_lowercase();
+        if low.contains("filter") {
+            icon::FUNNEL_SIMPLE
+        } else if low.contains("history") || low.contains("autocomplete") {
+            icon::CLOCK_COUNTER_CLOCKWISE
+        } else if low.contains("radio") || low.contains("queue") || low.contains("contrast") {
+            icon::QUEUE
+        } else if low.contains("https") || low.contains("sign-in") || low.contains("privacy") {
+            icon::SHIELD_CHECK
+        } else if low.contains("post-login") || low.contains("playback") || low.contains("login") {
+            icon::PLAY_CIRCLE
+        } else if low.contains("search") || low.contains("youtube") {
+            icon::MAGNIFYING_GLASS
+        } else {
+            icon::CHECK_CIRCLE
+        }
+    };
+    let render_group = |ui: &mut Ui, heading: &str, items: &[String]| {
+        if items.is_empty() {
+            return;
+        }
+        let (hr, _) = ui.allocate_exact_size(vec2(inner_w, 18.0), Sense::hover());
+        ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, heading, medium(10.5), FAINT);
+        ui.add_space(4.0);
+        for item in items {
+            let text_w = inner_w - 50.0;
+            let mut job = LayoutJob::default();
+            job.wrap = TextWrapping::wrap_at_width(text_w);
+            job.append(
+                item.as_str(),
+                0.0,
+                egui::TextFormat {
+                    font_id: sans(12.2),
+                    color: Color32::from_rgb(228, 229, 234),
+                    line_height: Some(17.0),
+                    ..Default::default()
+                },
+            );
+            let galley = ui.painter().layout_job(job);
+            let row_h = (galley.size().y + 14.0).max(38.0);
+            let (row, _) = ui.allocate_exact_size(vec2(inner_w, row_h), Sense::hover());
+            ui.painter().rect(
+                row,
+                10.0,
+                Color32::from_rgb(26, 27, 33),
+                Stroke::new(1.0_f32, veil(0.07)),
+                StrokeKind::Inside,
+            );
+            let badge = pos2(row.left() + 20.0, row.center().y);
+            ui.painter().circle_filled(badge, 12.0, Color32::from_rgb(38, 40, 48));
+            ui.painter().text(badge, Align2::CENTER_CENTER, note_icon(item), glyph(12.5), ACCENT);
+            ui.painter().galley(
+                pos2(row.left() + 40.0, row.center().y - galley.size().y * 0.5),
+                galley,
+                TEXT,
+            );
+            ui.add_space(6.0);
+        }
+    };
+
     egui::Area::new(Id::new("release-notes"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::LEFT_BOTTOM, vec2(14.0, -(BAR_HEIGHT + 30.0)))
+        .anchor(Align2::LEFT_BOTTOM, vec2(18.0, -(BAR_HEIGHT + 24.0)))
         .show(ctx, |ui| {
             Frame::new()
-                .fill(GLASS_MODAL)
-                .stroke(Stroke::new(1.0, GLASS_RIM))
-                .corner_radius(12)
-                .inner_margin(Margin::same(16))
+                .fill(Color32::from_rgb(17, 18, 23))
+                .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                .corner_radius(CornerRadius::same(18))
+                .shadow(Shadow {
+                    offset: [0, 14],
+                    blur: 36,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 185),
+                })
+                .inner_margin(Margin::same(18))
                 .show(ui, |ui| {
-                    ui.set_width(NOTES_WIDTH);
-                    let (head, _) = ui.allocate_exact_size(vec2(NOTES_WIDTH, 24.0), Sense::hover());
-                    let title = format!("What's new in {VERSION}");
-                    label(
-                        ui,
-                        head.left_center(),
+                    ui.set_width(inner_w);
+                    let (head, _) = ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::hover());
+                    let pill_txt = format!("v{VERSION}");
+                    let pill_g = ui.painter().layout_no_wrap(pill_txt, medium(10.5), ON_ACCENT);
+                    let pill_r = Rect::from_min_size(pos2(head.left(), head.top() + 2.0), vec2(pill_g.size().x + 14.0, 20.0));
+                    ui.painter().rect_filled(pill_r, 10.0, ACCENT);
+                    centered_galley(ui, pill_r, pill_g, ON_ACCENT);
+                    ui.painter().text(
+                        pos2(pill_r.right() + 9.0, pill_r.center().y),
                         Align2::LEFT_CENTER,
-                        &title,
-                        bold(14.0),
+                        "What's new",
+                        bold(16.0),
                         TEXT,
-                        NOTES_WIDTH - 32.0,
                     );
-                    let slot = Rect::from_center_size(pos2(head.right() - 10.0, head.center().y), Vec2::splat(28.0));
-                    if icon_button(ui, slot, Id::new("release-notes-close"), icon::X, glyph(14.0), MUTED, "Close").clicked() {
+                    ui.painter().text(
+                        pos2(head.left(), head.bottom() - 2.0),
+                        Align2::LEFT_BOTTOM,
+                        "Dropfast update highlights",
+                        sans(11.5),
+                        FAINT,
+                    );
+                    let close_r = Rect::from_center_size(pos2(head.right() - 14.0, head.top() + 14.0), Vec2::splat(28.0));
+                    let close_resp = ui.interact(close_r, Id::new("release-notes-close"), Sense::click());
+                    let close_hov = hover_of(ui, &close_resp);
+                    ui.painter().circle_filled(close_r.center(), 14.0, veil(0.06 + 0.08 * close_hov));
+                    ui.painter().text(
+                        close_r.center(),
+                        Align2::CENTER_CENTER,
+                        icon::X,
+                        glyph(13.0),
+                        MUTED.lerp_to_gamma(TEXT, close_hov),
+                    );
+                    if close_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         out.push(Action::CloseNotes);
                     }
-                    ui.add_space(6.0);
-                    for note in &app.notes {
-                        paragraph(ui, &format!("•  {note}"), sans(13.0), MUTED, 3);
-                        ui.add_space(4.0);
+
+                    ui.add_space(10.0);
+                    let (div, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+                    ui.painter().rect_filled(div, 0.0, veil(0.09));
+                    ui.add_space(10.0);
+
+                    render_group(ui, "SEARCH & DESKTOP", &general);
+                    if !general.is_empty() && !android.is_empty() {
+                        ui.add_space(6.0);
+                    }
+                    render_group(ui, "ANDROID", &android);
+
+                    ui.add_space(8.0);
+                    let (foot, _) = ui.allocate_exact_size(vec2(inner_w, 30.0), Sense::hover());
+                    ui.painter().text(
+                        foot.left_center(),
+                        Align2::LEFT_CENTER,
+                        "Shown once after update",
+                        sans(11.0),
+                        FAINT,
+                    );
+                    let btn_g = ui.painter().layout_no_wrap("Got it".to_owned(), bold(12.0), ON_ACCENT);
+                    let btn_r = Rect::from_min_size(pos2(foot.right() - 86.0, foot.top()), vec2(86.0, 30.0));
+                    let btn_resp = ui.interact(btn_r, Id::new("release-notes-ok"), Sense::click());
+                    let btn_hov = hover_of(ui, &btn_resp);
+                    ui.painter().rect_filled(btn_r, 15.0, ACCENT.gamma_multiply(0.92 + 0.08 * btn_hov));
+                    centered_galley(ui, btn_r, btn_g, ON_ACCENT);
+                    if btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        out.push(Action::CloseNotes);
                     }
                 });
         });

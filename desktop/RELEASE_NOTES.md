@@ -1,6 +1,4 @@
-- Search now includes regular YouTube uploads (remixes, DJ edits, slowed, mashups, covers)
-- Added persistent search history and live YouTube autocomplete suggestions with keyboard navigation
-- Added instant search filter pills (All, Songs, Videos & remixes, Albums & more)
-- Android: fixed post-login playback with multi-client fallback (VISIONOS, IOS, authenticated WEB_REMIX)
-- Android: playing a single song from Home, Mix, or Search now starts a genre-matched radio queue
-- Android: improved contrast on the Queue panel and surfaced playback errors on every player tab
+- Redesigned the What's New card with a solid dark layout, version badge, grouped Desktop and Android highlights, icons, and a Got it button
+- Desktop lyrics now switch font styles and song-vibe colors dynamically per line like Android
+- Android: added a live HTTPS domain lock bar and local-session privacy notice to the optional Google sign-in screen
+- Fixed close button tooltip overlap on the What's New card
