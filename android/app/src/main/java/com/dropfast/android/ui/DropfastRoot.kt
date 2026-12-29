@@ -219,6 +219,7 @@ fun DropfastRoot(
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchSections by remember { mutableStateOf<List<SectionBlock>>(emptyList()) }
+    var searchSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     var searchLoading by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
@@ -294,11 +295,15 @@ fun DropfastRoot(
         lastSubmittedQuery = q
         if (q.isBlank()) {
             searchSections = emptyList()
+            searchSuggestions = emptyList()
             searchError = null
             searchLoading = false
             return
         }
-        if (saveHistory) store.pushSearchQuery(q)
+        if (saveHistory) {
+            store.pushSearchQuery(q)
+            searchSuggestions = emptyList()
+        }
         searchJob = scope.launch {
             searchLoading = true
             searchError = null
@@ -396,12 +401,19 @@ fun DropfastRoot(
             searchJob?.cancel()
             lastSubmittedQuery = ""
             searchSections = emptyList()
+            searchSuggestions = emptyList()
             searchError = null
             searchLoading = false
             return@LaunchedEffect
         }
-        if (q.length < 2) return@LaunchedEffect
-        delay(600)
+        if (q.length < 2) {
+            searchSuggestions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(150)
+        val fetched = api.suggestions(q)
+        if (searchQuery.trim() == q) searchSuggestions = fetched
+        delay(450)
         runSearchImmediate(q, saveHistory = false)
     }
 
@@ -489,7 +501,9 @@ fun DropfastRoot(
                             onRetry = { loadHome() },
                             onOpenWallpaper = { showWallpaper = true },
                             onOpenAccount = { showProfile = true },
-                            onPlayTrack = { list, idx -> playback.playFromList(list, idx) },
+                            onPlayTrack = { list, idx ->
+                                list.getOrNull(idx)?.let { playback.playSingleWithRadio(it) }
+                            },
                             onOpenCollection = { openCollection(it) },
                             onAddNext = { playback.addToQueueNext(it) },
                             onAddToPlaylist = { playlistTarget = it },
@@ -511,6 +525,7 @@ fun DropfastRoot(
                         SearchScreen(
                             query = searchQuery,
                             sections = searchSections,
+                            suggestions = searchSuggestions,
                             searchHistory = library.searchHistory,
                             searchPlayedHistory = library.searchPlayedHistory,
                             loading = searchLoading,
@@ -531,11 +546,15 @@ fun DropfastRoot(
                             onOpenWallpaper = { showWallpaper = true },
                             onOpenAccount = { showProfile = true },
                             onPlayFromSearch = { list, idx ->
-                                list.getOrNull(idx)?.let { store.pushSearchPlayed(it) }
+                                list.getOrNull(idx)?.let {
+                                    store.pushSearchPlayed(it)
+                                    playback.playSingleWithRadio(it)
+                                }
                                 if (searchQuery.isNotBlank()) store.pushSearchQuery(searchQuery)
-                                playback.playFromList(list, idx)
                             },
-                            onPlayFromHistory = { list, idx -> playback.playFromList(list, idx) },
+                            onPlayFromHistory = { list, idx ->
+                                list.getOrNull(idx)?.let { playback.playSingleWithRadio(it) }
+                            },
                             onOpenCollection = { openCollection(it) },
                             onAddNext = { playback.addToQueueNext(it) },
                             onAddToPlaylist = { playlistTarget = it },
@@ -944,6 +963,7 @@ fun DropfastRoot(
                 onDismiss = { showAuth = false },
                 onCaptured = { cookie ->
                     store.setSession(cookie, "YouTube Music")
+                    api.clearStreamCache()
                     showAuth = false
                     scope.launch {
                         api.syncAccountProfile()?.let { (name, photo) ->
@@ -1295,6 +1315,7 @@ private fun GoogleSignInOverlay(
 ) {
     val loginUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
     var progress by remember { mutableIntStateOf(0) }
+    var captured by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1337,9 +1358,12 @@ private fun GoogleSignInOverlay(
                     }
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (url != null && url.startsWith("https://music.youtube.com")) {
-                                val cookie = CookieManager.getInstance().getCookie("https://music.youtube.com").orEmpty()
+                            if (!captured && url != null && url.startsWith("https://music.youtube.com")) {
+                                val cm = CookieManager.getInstance()
+                                val cookie = cm.getCookie("https://music.youtube.com").orEmpty()
                                 if (cookie.contains("SAPISID=") || cookie.contains("__Secure-3PAPISID=") || cookie.contains("__Secure-1PAPISID=")) {
+                                    captured = true
+                                    cm.flush()
                                     onCaptured(cookie)
                                 }
                             }
@@ -1347,6 +1371,11 @@ private fun GoogleSignInOverlay(
                     }
                     loadUrl(loginUrl)
                 }
+            },
+            onRelease = { webView ->
+                webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.destroy()
             }
         )
     }

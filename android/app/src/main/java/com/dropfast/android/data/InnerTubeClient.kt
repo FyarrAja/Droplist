@@ -74,9 +74,12 @@ class InnerTubeClient(private val store: DropfastStore) {
     companion object {
         private const val ORIGIN = "https://music.youtube.com"
         private const val MUSIC_API = "https://music.youtube.com/youtubei/v1/"
+        private const val WEB_SEARCH_API = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+        private const val SUGGEST_API = "https://suggestqueries.google.com/complete/search"
         private const val PLAYER_API = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         private const val VISITOR_API = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false"
         private const val WEB_VERSION = "2.20260707.00.00"
+        private const val WEB_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
         private const val REMIX_VERSION = "1.20260707.12.00"
         private const val REMIX_CLIENT_ID = "67"
         private const val LYRICS_CLIENT = "ANDROID_MUSIC"
@@ -86,6 +89,10 @@ class InnerTubeClient(private val store: DropfastStore) {
         private const val PLAYER_CLIENT_ID = "101"
         private const val PLAYER_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        private const val IOS_CLIENT_ID = "5"
+        private const val IOS_VERSION = "20.10.4"
+        private const val IOS_PLAYER_UA =
+            "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         private const val LRCLIB_UA = "DropfastAndroid/1.0"
         private const val URL_TTL_MS = 2 * 60 * 60 * 1000L
         private const val WALLPAPER_MAX_BYTES = 20L * 1024L * 1024L
@@ -184,6 +191,11 @@ class InnerTubeClient(private val store: DropfastStore) {
                 }
             }
             coroutineScope {
+                val cleanLow = clean.lowercase()
+                val wantsRemix = queryWantsRemix(cleanLow)
+                val allowMix = wantsRemix || cleanLow.let { it.contains("playlist") || it.contains("full album") || it.contains("compilation") || it.contains("nonstop") }
+                val allowAi = cleanLow.let { it.contains("ai") || it.contains("suno") || it.contains("udio") }
+
                 val allDef = async {
                     runCatching { parseSections(musicPost("search", buildJsonObject { put("query", clean) })) }.getOrDefault(emptyList())
                 }
@@ -194,9 +206,23 @@ class InnerTubeClient(private val store: DropfastStore) {
                             put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
                         })
                         parseSections(resp).flatMap { it.items }
-                            .filter { it.isSong && !isLikelyAiSong(it) }
+                            .filter { it.isSong }
                             .distinctBy { it.videoId }
                     }.getOrDefault(emptyList())
+                }
+                val videosDef = async {
+                    runCatching {
+                        val resp = musicPost("search", buildJsonObject {
+                            put("query", clean)
+                            put("params", "EgWKAQIQAWoKEAkQBRAKEAMQBA==")
+                        })
+                        parseSections(resp).flatMap { it.items }
+                            .filter { it.isSong }
+                            .distinctBy { it.videoId }
+                    }.getOrDefault(emptyList())
+                }
+                val webVideosDef = async {
+                    runCatching { webSearchVideos(clean) }.getOrDefault(emptyList())
                 }
                 val albumsDef = async {
                     runCatching {
@@ -218,10 +244,10 @@ class InnerTubeClient(private val store: DropfastStore) {
                 }
 
                 val allSections = allDef.await()
-                val allowMix = clean.lowercase().let { it.contains("playlist") || it.contains("mix") || it.contains("full album") || it.contains("compilation") || it.contains("nonstop") }
-                val allowAi = clean.lowercase().let { it.contains("ai") || it.contains("suno") || it.contains("udio") }
-                val rawSongs = songsDef.await()
-                val songs = rankSongsByRelevanceAndPlays(clean, rawSongs, allowAi = allowAi, allowMix = allowMix)
+                val songs = rankSongsByRelevanceAndPlays(clean, songsDef.await(), allowAi = allowAi, allowMix = allowMix)
+                val seenIds = mutableSetOf<String>()
+                val mergedVideos = (videosDef.await() + webVideosDef.await())
+                    .filter { it.isSong && (allowAi || !isLikelyAiSong(it, allowMix = allowMix)) && seenIds.add(it.videoId) }
                 val albums = albumsDef.await()
                 val playlists = playlistsDef.await()
 
@@ -232,10 +258,19 @@ class InnerTubeClient(private val store: DropfastStore) {
                     if (keptTop.isNotEmpty()) out.add(topCard.copy(items = keptTop))
                 }
 
-                if (songs.isNotEmpty()) {
-                    out.add(SectionBlock("Lagu", songs.take(15), isCards = false))
+                val topIds = out.flatMap { it.items }.filter { it.isSong }.map { it.videoId }.toSet()
+                val songList = songs.filterNot { it.videoId in topIds }.take(15)
+                val songIds = songList.map { it.videoId }.toSet()
+                val videoList = mergedVideos.filterNot { it.videoId in topIds || (!wantsRemix && it.videoId in songIds) }.take(20)
+
+                if (wantsRemix) {
+                    if (videoList.isNotEmpty()) out.add(SectionBlock("Video & Remix", videoList, isCards = false))
+                    if (songList.isNotEmpty()) out.add(SectionBlock("Lagu", songList.filterNot { it.videoId in videoList.map { v -> v.videoId }.toSet() }, isCards = false))
+                } else {
+                    if (songList.isNotEmpty()) out.add(SectionBlock("Lagu", songList, isCards = false))
+                    if (videoList.isNotEmpty()) out.add(SectionBlock("Video & Remix", videoList, isCards = false))
                 }
-                val blocked = mutableSetOf("hasil teratas", "lagu", "songs")
+                val blocked = mutableSetOf("hasil teratas", "lagu", "songs", "video & remix")
                 var extraCount = 0
                 allSections.forEach { sec ->
                     if (extraCount >= 3) return@forEach
@@ -263,6 +298,103 @@ class InnerTubeClient(private val store: DropfastStore) {
                 }
                 out
             }
+        }
+    }
+
+    private fun queryWantsRemix(q: String): Boolean {
+        val markers = listOf(
+            "remix", "edit", "mashup", "bootleg", "sped up", "slowed", "reverb",
+            "nightcore", "breakbeat", "jedag", "funkot", "flip", "mix", "cover",
+            "live", "acoustic", "instrumental", "8d", "karaoke", "bass", "extended",
+            "vip", "nonstop"
+        )
+        return markers.any { q.contains(it) } || Regex("\\bdj\\b").containsMatchIn(q)
+    }
+
+    suspend fun suggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        runCatching {
+            val url = SUGGEST_API.toHttpUrl().newBuilder()
+                .addQueryParameter("client", "firefox")
+                .addQueryParameter("ds", "yt")
+                .addQueryParameter("q", clean)
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .get()
+                .header("User-Agent", WEB_UA)
+                .build()
+            val client = http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonArray
+                val items = arr.getOrNull(1)?.jsonArray ?: return@use emptyList()
+                val seen = mutableSetOf<String>()
+                items.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                    .filter { it.isNotBlank() && seen.add(it.lowercase()) }
+                    .take(6)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun webSearchVideos(query: String): List<TrackItem> {
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB")
+                    put("clientVersion", WEB_VERSION)
+                    put("hl", "en")
+                    put("gl", "US")
+                }
+            }
+            put("query", query)
+            put("params", "EgIQAQ==")
+        }
+        val req = Request.Builder()
+            .url(WEB_SEARCH_API)
+            .post(body.toString().toRequestBody(mediaType))
+            .header("User-Agent", WEB_UA)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+        val resp = executeJson(req)
+        val out = mutableListOf<TrackItem>()
+        val seen = mutableSetOf<String>()
+        collectWebVideos(resp, seen, out)
+        return out
+    }
+
+    private fun collectWebVideos(el: JsonElement, seen: MutableSet<String>, out: MutableList<TrackItem>) {
+        when (el) {
+            is JsonArray -> el.forEach { collectWebVideos(it, seen, out) }
+            is JsonObject -> {
+                val vr = el["videoRenderer"] as? JsonObject
+                if (vr != null) {
+                    val vid = vr["videoId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val title = extractText(vr["title"])
+                    if (vid.isNotBlank() && title.isNotBlank() && seen.add(vid)) {
+                        val channel = extractText(vr["ownerText"])
+                            .ifBlank { extractText(vr["longBylineText"]) }
+                            .ifBlank { extractText(vr["shortBylineText"]) }
+                        val views = extractText(vr["shortViewCountText"])
+                        val dur = extractText(vr["lengthText"])
+                        val sub = listOf(channel, views).filter { it.isNotBlank() }.joinToString(" • ")
+                        out.add(
+                            TrackItem(
+                                title = title,
+                                subtitle = sub,
+                                artist = channel,
+                                duration = dur,
+                                thumb = bestThumb(vr["thumbnail"]),
+                                videoId = vid
+                            )
+                        )
+                    }
+                } else {
+                    el.values.forEach { collectWebVideos(it, seen, out) }
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -353,7 +485,7 @@ class InnerTubeClient(private val store: DropfastStore) {
         }
     }
 
-    suspend fun radio(videoId: String): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
+    suspend fun radio(videoId: String, allowRegional: Boolean = false): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val resp = musicPost(
                 "next",
@@ -364,10 +496,12 @@ class InnerTubeClient(private val store: DropfastStore) {
                 }
             )
             parseSections(resp).flatMap { it.items }
-                .filter { it.isSong && !isLikelyAiSong(it) && !isRegionalHomeSkip(it) }
+                .filter { it.isSong && !isLikelyAiSong(it) && (allowRegional || !isRegionalHomeSkip(it)) }
                 .distinctBy { it.videoId }
         }
     }
+
+    fun isRegionalTrack(item: TrackItem): Boolean = isRegionalHomeSkip(item)
 
     suspend fun likedFromAccount(): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -571,9 +705,13 @@ class InnerTubeClient(private val store: DropfastStore) {
         uri.scheme.equals("https", true) && uri.host?.lowercase() in ALLOWED_WALLHAVEN_HOSTS
     }.getOrDefault(false)
 
-    suspend fun resolveStream(videoId: String, forceRefresh: Boolean = false): Result<StreamInfo> =
+    suspend fun resolveStream(
+        videoId: String,
+        forceRefresh: Boolean = false,
+        useFallbackClient: Boolean = false
+    ): Result<StreamInfo> =
         withContext(Dispatchers.IO) {
-            if (!forceRefresh) {
+            if (!forceRefresh && !useFallbackClient) {
                 synchronized(streamCache) {
                     val cached = streamCache[videoId]
                     if (cached != null && System.currentTimeMillis() - cached.first < URL_TTL_MS) {
@@ -582,18 +720,44 @@ class InnerTubeClient(private val store: DropfastStore) {
                 }
             }
             runCatching {
-                var resp = callPlayer(videoId)
-                var stream = extractAudioStream(resp)
-                if (stream == null) {
-                    visitorData = ""
-                    resp = callPlayer(videoId)
-                    stream = extractAudioStream(resp)
-                }
-                val finalStream = stream
-                    ?: error(
-                        resp["playabilityStatus"]?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull
-                            ?: "Stream audio tidak tersedia"
+                var lastReason = ""
+                val candidates: List<() -> Pair<JsonObject, String>> = if (useFallbackClient) {
+                    listOf(
+                        { callIosPlayer(videoId) to IOS_PLAYER_UA },
+                        { callPlayer(videoId) to PLAYER_UA },
+                        { callAuthedRemixPlayer(videoId) to WEB_UA }
                     )
+                } else {
+                    listOf(
+                        { callPlayer(videoId) to PLAYER_UA },
+                        { callIosPlayer(videoId) to IOS_PLAYER_UA },
+                        { callAuthedRemixPlayer(videoId) to WEB_UA }
+                    )
+                }
+                var resolved: StreamInfo? = null
+                for ((attemptIdx, fetch) in candidates.withIndex()) {
+                    if (attemptIdx == 2 && store.state.value.cookieHeader.isBlank()) continue
+                    val firstTry = runCatching { fetch() }.getOrNull() ?: continue
+                    val (resp, ua) = firstTry
+                    val stream = extractAudioStream(resp, ua)
+                    if (stream != null) {
+                        resolved = stream
+                        break
+                    }
+                    lastReason = resp["playabilityStatus"]?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (attemptIdx == 0 && !useFallbackClient) {
+                        visitorData = ""
+                        val secondTry = runCatching { fetch() }.getOrNull() ?: continue
+                        val (retried, rUa) = secondTry
+                        val rStream = extractAudioStream(retried, rUa)
+                        if (rStream != null) {
+                            resolved = rStream
+                            break
+                        }
+                        lastReason = retried["playabilityStatus"]?.jsonObject?.get("reason")?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { lastReason }
+                    }
+                }
+                val finalStream = resolved ?: error(lastReason.ifBlank { "Stream audio tidak tersedia" })
                 synchronized(streamCache) {
                     streamCache[videoId] = System.currentTimeMillis() to finalStream
                 }
@@ -796,7 +960,45 @@ class InnerTubeClient(private val store: DropfastStore) {
         return executeJson(req)
     }
 
-    private fun extractAudioStream(resp: JsonObject): StreamInfo? {
+    private fun callIosPlayer(videoId: String): JsonObject {
+        val body = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "IOS")
+                    put("clientVersion", IOS_VERSION)
+                    put("deviceMake", "Apple")
+                    put("deviceModel", "iPhone16,2")
+                    put("osName", "iPhone")
+                    put("osVersion", "18.3.2.22D82")
+                    put("hl", "en")
+                }
+            }
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+        val req = Request.Builder()
+            .url(PLAYER_API)
+            .post(body.toString().toRequestBody(mediaType))
+            .header("User-Agent", IOS_PLAYER_UA)
+            .header("X-YouTube-Client-Name", IOS_CLIENT_ID)
+            .header("X-YouTube-Client-Version", IOS_VERSION)
+            .build()
+        return executeJson(req)
+    }
+
+    private fun callAuthedRemixPlayer(videoId: String): JsonObject {
+        return musicPost(
+            "player",
+            buildJsonObject {
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+        )
+    }
+
+    private fun extractAudioStream(resp: JsonObject, ua: String = PLAYER_UA): StreamInfo? {
         val playStatus = resp["playabilityStatus"]?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNull
         if (playStatus != null && playStatus != "OK") return null
         val formats = resp["streamingData"]?.jsonObject?.get("adaptiveFormats")?.jsonArray ?: return null
@@ -843,7 +1045,7 @@ class InnerTubeClient(private val store: DropfastStore) {
             durationMs = durMs,
             isOpus = itag == 251 || itag == 774,
             loudnessGain = gain,
-            userAgent = PLAYER_UA,
+            userAgent = ua,
             visitorData = visitorData,
             fallbackUrl = fallback
         )

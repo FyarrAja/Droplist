@@ -1,6 +1,6 @@
 use crate::app::{
     Action, App, BACKDROP_DIM_MAX, BACKDROP_DIM_MIN, Backdrop, Covers, Load, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT, Repeat, Route,
-    Words, usable_backdrop_dim, usable_opacity,
+    SearchFilter, Words, usable_backdrop_dim, usable_opacity,
 };
 use crate::art::Art;
 use crate::discord::Headline;
@@ -2982,7 +2982,15 @@ fn local(ui: &mut Ui, cx: &mut Cx, title: &str, symbol: &str, items: &[Item], em
     }
 }
 
-fn page(ui: &mut Ui, cx: &mut Cx, load: Option<&Load>, pinned: &[Item], sidebar: &crate::library::SidebarLayout, query: Option<&str>) {
+fn page(
+    ui: &mut Ui,
+    cx: &mut Cx,
+    load: Option<&Load>,
+    pinned: &[Item],
+    sidebar: &crate::library::SidebarLayout,
+    query: Option<&str>,
+    filter: Option<SearchFilter>,
+) {
     match load {
         Some(Load::Ready(page)) => {
             if let Some(header) = &page.header {
@@ -3002,9 +3010,53 @@ fn page(ui: &mut Ui, cx: &mut Cx, load: Option<&Load>, pinned: &[Item], sidebar:
                     "Check the spelling or try fewer words.",
                 );
             }
-            for (index, section) in page.sections.iter().enumerate() {
+            let active_filter = filter.unwrap_or(SearchFilter::All);
+            if let Some(cur) = filter
+                && page.sections.len() > 1
+            {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (kind, text) in [
+                        (SearchFilter::All, "All"),
+                        (SearchFilter::Songs, "Songs"),
+                        (SearchFilter::Videos, "Videos & remixes"),
+                        (SearchFilter::Other, "Albums & more"),
+                    ] {
+                        let active = cur == kind;
+                        let g = ui.painter().layout_no_wrap(text.to_owned(), medium(12.0), if active { ON_ACCENT } else { MUTED });
+                        let size = vec2(g.size().x + 24.0, 28.0);
+                        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+                        let hov = hover_of(ui, &resp);
+                        ui.painter().rect_filled(
+                            r,
+                            14.0,
+                            if active { ACCENT } else { veil(0.08 + 0.06 * hov) },
+                        );
+                        centered_galley(ui, r, g, if active { ON_ACCENT } else if hov > 0.1 { TEXT } else { MUTED });
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            cx.out.push(Action::SearchFilter(kind));
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+            }
+            let shown_sections: Vec<(usize, &Section)> = page
+                .sections
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| match active_filter {
+                    SearchFilter::All => true,
+                    SearchFilter::Songs => s.title.eq_ignore_ascii_case("Songs") || s.title.eq_ignore_ascii_case("Top result"),
+                    SearchFilter::Videos => s.title.eq_ignore_ascii_case("Videos & remixes") || s.title.eq_ignore_ascii_case("Top result"),
+                    SearchFilter::Other => {
+                        s.title.eq_ignore_ascii_case("Albums, playlists & artists") || s.title.eq_ignore_ascii_case("Top result")
+                    }
+                })
+                .collect();
+            for (shown_idx, (index, section)) in shown_sections.into_iter().enumerate() {
                 let home = page.header.is_none() && query.is_none();
-                ui.add_space(match (index == 0 && page.header.is_none(), home) {
+                ui.add_space(match (shown_idx == 0 && page.header.is_none(), home) {
                     (true, _) => 4.0,
                     (false, true) => HOME_SECTION_GAP,
                     _ => 36.0,
@@ -3577,11 +3629,60 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
     if response.changed() {
         app.typed = Some(Instant::now());
+        app.search_history_open = true;
+        app.search_cursor = None;
     }
-    let query = app.query.trim();
-    if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) && !query.is_empty() {
-        app.typed = None;
-        out.push(Action::Go(Route::Search(query.to_owned())));
+    if response.gained_focus() {
+        app.search_history_open = true;
+    }
+    if ui.input(|input| input.key_pressed(Key::Escape)) {
+        app.search_history_open = false;
+        app.search_cursor = None;
+    }
+    let query = app.query.trim().to_owned();
+    let needle = query.to_ascii_lowercase();
+    let mut rows: Vec<(String, bool)> = Vec::new();
+    let hist_limit = if needle.is_empty() { 8 } else { 3 };
+    for entry in &app.saved.search_history {
+        if rows.len() >= hist_limit {
+            break;
+        }
+        if needle.is_empty() || entry.to_ascii_lowercase().contains(&needle) {
+            rows.push((entry.clone(), true));
+        }
+    }
+    if !needle.is_empty() {
+        for s in &app.search_suggestions {
+            if rows.len() >= 8 {
+                break;
+            }
+            if !rows.iter().any(|(r, _)| r.eq_ignore_ascii_case(s)) {
+                rows.push((s.clone(), false));
+            }
+        }
+    }
+    if app.search_history_open && !rows.is_empty() {
+        if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+            let next = app.search_cursor.map_or(0, |c| (c + 1) % rows.len());
+            app.search_cursor = Some(next);
+        } else if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+            let prev = app.search_cursor.map_or(rows.len() - 1, |c| (c + rows.len() - 1) % rows.len());
+            app.search_cursor = Some(prev);
+        }
+    }
+    if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+        let chosen = app
+            .search_cursor
+            .and_then(|c| rows.get(c))
+            .map(|(text, _)| text.clone())
+            .filter(|_| app.search_history_open)
+            .unwrap_or_else(|| query.clone());
+        if !chosen.is_empty() {
+            app.typed = None;
+            app.search_history_open = false;
+            app.search_cursor = None;
+            out.push(Action::SubmitSearch(chosen));
+        }
     }
     let focus = ui.ctx().animate_bool_with_time(Id::new("search-focus"), response.has_focus(), 0.12);
     let stroke = Stroke::new(1.0 + 0.5 * focus, veil(0.14 + 0.30 * focus));
@@ -3595,7 +3696,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             StrokeKind::Inside,
         ),
     );
-    if response.has_focus() && crate::links::parse(query).is_some() {
+    if response.has_focus() && crate::links::parse(&query).is_some() {
         let key = pos2(field.right() - 44.0, mid);
         ui.painter()
             .text(key, Align2::CENTER_CENTER, icon::ARROW_ELBOW_DOWN_LEFT, glyph(14.0), ACCENT);
@@ -3622,7 +3723,113 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     {
         app.query.clear();
         app.typed = None;
+        app.search_suggestions.clear();
+        app.suggest_query.clear();
+        app.search_cursor = None;
+        app.search_history_open = true;
         response.request_focus();
+    }
+    if app.search_history_open && !rows.is_empty() {
+        let has_history = rows.iter().any(|(_, is_hist)| *is_hist);
+        let popup = egui::Area::new(Id::new("search-history-popup"))
+            .fixed_pos(pos2(field.left(), field.bottom() + 6.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                Frame::NONE
+                    .fill(Color32::from_rgb(20, 20, 24))
+                    .stroke(Stroke::new(1.0, veil(0.16)))
+                    .corner_radius(CornerRadius::same(16))
+                    .shadow(Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+                    })
+                    .inner_margin(Margin::symmetric(8, 8))
+                    .show(ui, |ui| {
+                        let inner_w = (field.width() - 16.0).max(140.0);
+                        ui.set_width(inner_w);
+                        if has_history {
+                            let (hdr, _) = ui.allocate_exact_size(vec2(inner_w, 24.0), Sense::hover());
+                            ui.painter().text(
+                                pos2(hdr.left() + 8.0, hdr.center().y),
+                                Align2::LEFT_CENTER,
+                                if needle.is_empty() { "Recent searches" } else { "Recent & suggestions" },
+                                medium(11.0),
+                                FAINT,
+                            );
+                            let clear_rect = Rect::from_min_max(pos2(hdr.right() - 56.0, hdr.top()), hdr.max);
+                            let clear_resp = ui.interact(clear_rect, Id::new("search-history-clear"), Sense::click());
+                            let clear_hover = hover_of(ui, &clear_resp);
+                            ui.painter().text(
+                                pos2(clear_rect.right() - 8.0, clear_rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                "Clear",
+                                medium(11.0),
+                                if clear_hover > 0.1 { TEXT } else { MUTED },
+                            );
+                            if clear_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                out.push(Action::ClearSearchHistory);
+                            }
+                            ui.add_space(2.0);
+                        }
+                        for (idx, (term, is_hist)) in rows.into_iter().enumerate() {
+                            let (row, _) = ui.allocate_exact_size(vec2(inner_w, 32.0), Sense::hover());
+                            let open_right = if is_hist { row.right() - 30.0 } else { row.right() };
+                            let open_rect = Rect::from_min_max(row.min, pos2(open_right, row.bottom()));
+                            let row_resp = ui.interact(open_rect, Id::new(("sh-row", idx)), Sense::click());
+                            let row_hover = hover_of(ui, &row_resp);
+                            let selected = app.search_cursor == Some(idx);
+                            if selected || row_hover > 0.01 {
+                                let alpha = if selected { 0.14 } else { 0.08 * row_hover };
+                                ui.painter().rect_filled(row, 8.0, veil(alpha));
+                            }
+                            ui.painter().text(
+                                pos2(row.left() + 14.0, row.center().y),
+                                Align2::CENTER_CENTER,
+                                if is_hist {
+                                    icon::CLOCK_COUNTER_CLOCKWISE
+                                } else {
+                                    icon::MAGNIFYING_GLASS
+                                },
+                                glyph(13.0),
+                                if selected || row_hover > 0.1 { TEXT } else { MUTED },
+                            );
+                            let text_w = if is_hist { inner_w - 64.0 } else { inner_w - 40.0 };
+                            let galley = fit(ui, &term, sans(13.0), TEXT, text_w.max(60.0), 1);
+                            ui.painter().galley(
+                                pos2(row.left() + 30.0, row.center().y - galley.size().y * 0.5),
+                                galley,
+                                TEXT,
+                            );
+                            if row_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                out.push(Action::SubmitSearch(term.clone()));
+                            }
+                            if is_hist
+                                && icon_button(
+                                    ui,
+                                    Rect::from_center_size(pos2(row.right() - 15.0, row.center().y), Vec2::splat(24.0)),
+                                    Id::new(("sh-del", idx)),
+                                    icon::X,
+                                    glyph(12.0),
+                                    FAINT,
+                                    "Remove",
+                                )
+                                .clicked()
+                            {
+                                out.push(Action::RemoveSearchHistory(term));
+                            }
+                        }
+                    });
+            });
+        if ui.input(|i| i.pointer.primary_pressed())
+            && ui
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| !field.contains(p) && !popup.response.rect.contains(p))
+        {
+            app.search_history_open = false;
+            app.search_cursor = None;
+        }
     }
     ui.allocate_rect(bar, Sense::hover());
 }
@@ -3712,7 +3919,15 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                             _ => None,
                         };
                         ui.set_opacity(shown * DIMMED_RESULTS);
-                        page(ui, &mut cx, app.pages.get(earlier), &app.saved.pinned, &app.saved.sidebar, query);
+                        page(
+                            ui,
+                            &mut cx,
+                            app.pages.get(earlier),
+                            &app.saved.pinned,
+                            &app.saved.sidebar,
+                            query,
+                            Some(app.search_filter),
+                        );
                     }
                     Route::Search(query) => page(
                         ui,
@@ -3721,9 +3936,10 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                         &app.saved.pinned,
                         &app.saved.sidebar,
                         Some(query),
+                        Some(app.search_filter),
                     ),
                     Route::Home | Route::Browse(_) => {
-                        page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, &app.saved.sidebar, None);
+                        page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, &app.saved.sidebar, None, None);
                     }
                 }
             });

@@ -216,6 +216,15 @@ fun PlayerSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0x52090A0D), Color(0x6E090A0D), Color(0x96090A0D))
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
                     Brush.radialGradient(
                         colors = listOf(vibeGlow.copy(alpha = 0.14f), Color.Transparent),
                         radius = 1200f
@@ -499,7 +508,17 @@ private fun PlayerPortraitBody(
             ) { t ->
                 Column {
                     Text(t.title, style = MaterialTheme.typography.displaySmall, color = DropfastColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(t.displayArtist, style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(t.displayArtist, style = MaterialTheme.typography.bodyMedium, color = Color(0xD8ECEEF2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!playback.error.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "${playback.error} · Ketuk Play untuk coba lagi",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DropfastColors.WarnAmber,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -976,7 +995,12 @@ private fun QueuePanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (isCurrent) Color(0x28FFFFFF) else Color(0x10FFFFFF))
+                    .background(if (isCurrent) Color(0xB820222C) else Color(0x70101116))
+                    .border(
+                        width = if (isCurrent) 0.9.dp else 0.5.dp,
+                        color = if (isCurrent) Color(0x55FFFFFF) else Color(0x1EFFFFFF),
+                        shape = RoundedCornerShape(12.dp)
+                    )
                     .clickable { onPlay(idx) }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -984,21 +1008,21 @@ private fun QueuePanel(
                 ArtworkImage(url = item.thumb, size = 40.dp, cornerRadius = 8.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(item.title, style = MaterialTheme.typography.bodyMedium, color = if (isCurrent) Color.White else DropfastColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(item.displayArtist, style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.title, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.displayArtist, style = MaterialTheme.typography.bodySmall, color = Color(0xCCDFE2E8), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (idx > 0) {
                     IconButton(onClick = { onMove(idx, idx - 1) }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Naik", tint = DropfastColors.Muted, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Naik", tint = Color(0xCCFFFFFF), modifier = Modifier.size(16.dp))
                     }
                 }
                 if (idx < playback.queue.lastIndex) {
                     IconButton(onClick = { onMove(idx, idx + 1) }, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Turun", tint = DropfastColors.Muted, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Turun", tint = Color(0xCCFFFFFF), modifier = Modifier.size(16.dp))
                     }
                 }
                 IconButton(onClick = { onRemove(idx) }, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Hapus", tint = DropfastColors.Faint, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Close, contentDescription = "Hapus", tint = Color(0xAAFFFFFF), modifier = Modifier.size(16.dp))
                 }
             }
         }

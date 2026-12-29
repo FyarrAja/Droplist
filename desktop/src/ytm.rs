@@ -8,6 +8,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1/";
+const WEB_SEARCH_API: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
+const SUGGEST_API: &str = "https://suggestqueries.google.com/complete/search";
+const SEARCH_SONGS_PARAMS: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
+const SEARCH_VIDEOS_PARAMS: &str = "EgWKAQIQAWoKEAkQBRAKEAMQBA==";
+const WEB_SEARCH_VIDEOS_PARAMS: &str = "EgIQAQ==";
 const PLAYER_API: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const VISITOR_API: &str = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
 const LANGUAGE: &str = "en";
@@ -832,13 +837,82 @@ impl Client {
     }
 
     pub fn search(&self, query: &str) -> Result<Page, String> {
-        let response = self.music("search", json!({ "query": query }), &[])?;
-        let mut page = parse_page(&response);
-        page.header = None;
-        for section in page.sections.iter_mut().filter(|section| section.title.is_empty()) {
-            section.title = "Results".to_owned();
+        let trimmed = query.trim();
+        let (all_res, songs_res, videos_res, web_res) = std::thread::scope(|scope| {
+            let all_task = scope.spawn(|| self.music("search", json!({ "query": trimmed }), &[]));
+            let songs_task = scope.spawn(|| {
+                self.music(
+                    "search",
+                    json!({ "query": trimmed, "params": SEARCH_SONGS_PARAMS }),
+                    &[],
+                )
+            });
+            let videos_task = scope.spawn(|| {
+                self.music(
+                    "search",
+                    json!({ "query": trimmed, "params": SEARCH_VIDEOS_PARAMS }),
+                    &[],
+                )
+            });
+            let web_task = scope.spawn(|| self.web_search(trimmed));
+            (
+                all_task.join().unwrap_or_else(|_| Err("Search failed".to_owned())),
+                songs_task.join().unwrap_or_else(|_| Err("Songs search failed".to_owned())),
+                videos_task.join().unwrap_or_else(|_| Err("Videos search failed".to_owned())),
+                web_task.join().unwrap_or_else(|_| Err("Web search failed".to_owned())),
+            )
+        });
+        if all_res.is_err() && songs_res.is_err() && videos_res.is_err() && web_res.is_err() {
+            return Err(all_res.unwrap_err());
         }
-        Ok(page)
+        let all_page = all_res.map(|resp| parse_page(&resp)).unwrap_or_default();
+        let songs = songs_res.map(|resp| parse_page(&resp).songs()).unwrap_or_default();
+        let videos = videos_res.map(|resp| parse_page(&resp).songs()).unwrap_or_default();
+        let web_videos = web_res.unwrap_or_default();
+        Ok(assemble_search_page(trimmed, all_page, songs, videos, web_videos))
+    }
+
+    fn web_search(&self, query: &str) -> Result<Vec<Item>, String> {
+        let region = self.region.lock().unwrap().clone();
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": WEB_VERSION,
+                    "hl": LANGUAGE,
+                    "gl": region,
+                }
+            },
+            "query": query,
+            "params": WEB_SEARCH_VIDEOS_PARAMS,
+        });
+        let request = self
+            .agent
+            .post(WEB_SEARCH_API)
+            .set("User-Agent", WEB_UA)
+            .set("Accept-Language", "en-US,en;q=0.9");
+        let response = send(request, body)?;
+        Ok(parse_web_videos(&response))
+    }
+
+    pub fn suggest(&self, query: &str) -> Result<Vec<String>, String> {
+        let trimmed = query.trim();
+        if trimmed.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let response = self
+            .agent
+            .get(SUGGEST_API)
+            .set("User-Agent", WEB_UA)
+            .timeout(Duration::from_secs(3))
+            .query("client", "firefox")
+            .query("ds", "yt")
+            .query("q", trimmed)
+            .call()
+            .map_err(describe)?
+            .into_json::<Value>()
+            .map_err(|e| e.to_string())?;
+        Ok(parse_suggestions(&response))
     }
 
     pub fn song(&self, video_id: &str) -> Result<Page, String> {
@@ -1344,6 +1418,220 @@ fn audio_content(format: &Value) -> Option<String> {
         .split(':')
         .find_map(|tag| tag.strip_prefix("acont="))
         .map(str::to_owned)
+}
+
+pub fn query_wants_remix(query: &str) -> bool {
+    let q = query.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "remix",
+        "edit",
+        "mashup",
+        "bootleg",
+        "sped up",
+        "slowed",
+        "reverb",
+        "nightcore",
+        "breakbeat",
+        "jedag",
+        "funkot",
+        "flip",
+        "mix",
+        "cover",
+        "live",
+        "acoustic",
+        "instrumental",
+        "8d",
+        "karaoke",
+        "bass",
+        "extended",
+        "vip",
+    ];
+    MARKERS.iter().any(|m| q.contains(m)) || q.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "dj")
+}
+
+pub fn query_allows_ai(query: &str) -> bool {
+    let q = query.to_ascii_lowercase();
+    q.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| matches!(w, "ai" | "suno" | "udio"))
+}
+
+fn dedupe_songs(items: Vec<Item>, seen: &mut HashSet<String>) -> Vec<Item> {
+    items
+        .into_iter()
+        .filter(|item| item.is_song() && seen.insert(item.video_id.clone()))
+        .collect()
+}
+
+fn label_text(node: &Value) -> String {
+    node["simpleText"].as_str().map(str::to_owned).unwrap_or_else(|| text(node))
+}
+
+fn parse_suggestions(response: &Value) -> Vec<String> {
+    let mut seen = HashSet::new();
+    response
+        .get(1)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && seen.insert(s.to_ascii_lowercase()))
+        .take(6)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn parse_web_videos(response: &Value) -> Vec<Item> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    collect_web_videos(response, &mut seen, &mut out);
+    out
+}
+
+fn collect_web_videos(node: &Value, seen: &mut HashSet<String>, out: &mut Vec<Item>) {
+    match node {
+        Value::Array(list) => list.iter().for_each(|child| collect_web_videos(child, seen, out)),
+        Value::Object(map) => {
+            if let Some(video) = map.get("videoRenderer")
+                && let Some(item) = web_video_item(video)
+                && seen.insert(item.video_id.clone())
+            {
+                out.push(item);
+            } else {
+                map.values().for_each(|child| collect_web_videos(child, seen, out));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn web_video_item(video: &Value) -> Option<Item> {
+    let video_id = video["videoId"].as_str().filter(|id| !id.is_empty())?;
+    let title = label_text(&video["title"]);
+    if title.is_empty() {
+        return None;
+    }
+    let channel = label_text(&video["ownerText"])
+        .if_empty_or(|| label_text(&video["longBylineText"]))
+        .if_empty_or(|| label_text(&video["shortBylineText"]));
+    let artist_id = first_str(
+        video,
+        &[
+            "/ownerText/runs/0/navigationEndpoint/browseEndpoint/browseId",
+            "/longBylineText/runs/0/navigationEndpoint/browseEndpoint/browseId",
+        ],
+    );
+    let views = label_text(&video["shortViewCountText"]);
+    let duration = label_text(&video["lengthText"]);
+    let mut parts = Vec::new();
+    if !channel.is_empty() {
+        parts.push(channel.as_str());
+    }
+    if !views.is_empty() {
+        parts.push(views.as_str());
+    }
+    let raw_thumb = thumb(&video["thumbnail"]);
+    let thumb_url = if raw_thumb.starts_with("//") {
+        format!("https:{raw_thumb}")
+    } else {
+        raw_thumb
+    };
+    let artists = if channel.is_empty() {
+        Vec::new()
+    } else {
+        vec![(channel.clone(), artist_id.clone())]
+    };
+    Some(Item {
+        title,
+        subtitle: parts.join(" • "),
+        duration,
+        thumb: thumb_url,
+        video_id: video_id.to_owned(),
+        artist_id,
+        artists,
+        ..Item::default()
+    })
+}
+
+trait StrFallback {
+    fn if_empty_or(self, f: impl FnOnce() -> String) -> String;
+}
+
+impl StrFallback for String {
+    fn if_empty_or(self, f: impl FnOnce() -> String) -> String {
+        if self.is_empty() { f() } else { self }
+    }
+}
+
+fn assemble_search_page(query: &str, all_page: Page, songs: Vec<Item>, videos: Vec<Item>, web_videos: Vec<Item>) -> Page {
+    let mut seen_ids = HashSet::new();
+    let mut sections = Vec::new();
+    let mut extra_songs = Vec::new();
+    let mut others = Vec::new();
+
+    for section in all_page.sections {
+        if section.layout == Layout::Top && sections.is_empty() && !section.items.is_empty() {
+            for item in &section.items {
+                if item.is_song() {
+                    seen_ids.insert(item.video_id.clone());
+                }
+            }
+            sections.push(section);
+        } else {
+            for item in section.items {
+                if item.is_song() {
+                    extra_songs.push(item);
+                } else {
+                    others.push(item);
+                }
+            }
+        }
+    }
+
+    let push_section = |out: &mut Vec<Section>, title: &str, items: Vec<Item>| {
+        if !items.is_empty() {
+            out.push(Section {
+                title: title.to_owned(),
+                layout: Layout::Tracks,
+                items,
+                all: None,
+                brief: None,
+            });
+        }
+    };
+
+    if query_wants_remix(query) {
+        let mut video_items = dedupe_songs(videos, &mut seen_ids);
+        video_items.extend(dedupe_songs(
+            extra_songs.iter().filter(|i| query_wants_remix(&i.title)).cloned().collect(),
+            &mut seen_ids,
+        ));
+        video_items.extend(dedupe_songs(web_videos, &mut seen_ids));
+        let mut song_items = dedupe_songs(songs, &mut seen_ids);
+        song_items.extend(dedupe_songs(extra_songs, &mut seen_ids));
+        push_section(&mut sections, "Videos & remixes", video_items);
+        push_section(&mut sections, "Songs", song_items);
+    } else {
+        let mut song_items = dedupe_songs(songs, &mut seen_ids);
+        song_items.extend(dedupe_songs(extra_songs, &mut seen_ids));
+        let mut video_items = dedupe_songs(videos, &mut seen_ids);
+        video_items.extend(dedupe_songs(web_videos, &mut seen_ids));
+        push_section(&mut sections, "Songs", song_items);
+        push_section(&mut sections, "Videos & remixes", video_items);
+    }
+
+    let mut seen_browse = HashSet::new();
+    let other_items: Vec<Item> = others
+        .into_iter()
+        .filter(|item| item.browse_id.is_empty() || seen_browse.insert(item.browse_id.clone()))
+        .collect();
+    push_section(&mut sections, "Albums, playlists & artists", other_items);
+
+    Page {
+        header: None,
+        sections,
+        partial: false,
+    }
 }
 
 pub fn is_holiday_text(text: &str) -> bool {
@@ -1884,7 +2172,11 @@ fn clean_title(title: &str) -> (String, String) {
             "videoclip",
         ];
         let bare = !lower.trim().is_empty() && lower.split_whitespace().all(|word| words.contains(&word));
-        let kept = ["remix", "live", "version", "edit", "cover", "acoustic", "mix"]
+        let kept = [
+            "remix", "live", "version", "edit", "cover", "acoustic", "mix",
+            "slowed", "sped", "reverb", "bootleg", "mashup", "flip", "bass",
+            "extended", "vip",
+        ]
             .iter()
             .any(|word| lower.contains(word));
         (tagged || bare) && !kept
@@ -2800,6 +3092,139 @@ mod tests {
         assert_eq!(client.visitor(), "first");
         client.retire_visitor("first");
         assert_eq!(client.visitor(), "");
+    }
+
+    #[test]
+    fn search_prioritizes_videos_and_remixes_without_dropping_tracks() {
+        let song = |id: &str, title: &str| Item {
+            title: title.to_owned(),
+            video_id: id.to_owned(),
+            ..Item::default()
+        };
+        let album = Item {
+            title: "WHO CARES?".to_owned(),
+            browse_id: "MPREb_1".to_owned(),
+            ..Item::default()
+        };
+        let all = Page {
+            sections: vec![
+                Section {
+                    title: "Top result".to_owned(),
+                    layout: Layout::Top,
+                    items: vec![song("top1", "The Shade Remix")],
+                    all: None,
+                    brief: None,
+                },
+                Section {
+                    title: "Results".to_owned(),
+                    layout: Layout::Tracks,
+                    items: vec![song("extra1", "Hidden Remix"), album.clone()],
+                    all: None,
+                    brief: None,
+                },
+            ],
+            ..Page::default()
+        };
+        let remix_page = assemble_search_page(
+            "the shade remix",
+            all.clone(),
+            vec![song("s1", "THE SHADE")],
+            vec![song("top1", "The Shade Remix"), song("v1", "The Shade Slow Bass Remix")],
+            vec![song("v1", "Dup"), song("yt1", "The Shade Mashup YouTube")],
+        );
+        let titles: Vec<&str> = remix_page.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["Top result", "Videos & remixes", "Songs", "Albums, playlists & artists"]);
+        let vid_ids: Vec<&str> = remix_page.sections[1].items.iter().map(|i| i.video_id.as_str()).collect();
+        assert_eq!(vid_ids, ["v1", "extra1", "yt1"]);
+        assert_eq!(remix_page.sections[2].items[0].video_id, "s1");
+
+        let normal_page = assemble_search_page(
+            "daniel caesar",
+            Page::default(),
+            vec![song("s1", "Best Part")],
+            vec![song("s1", "Best Part"), song("v1", "Best Part Edit")],
+            vec![song("yt2", "Best Part Slowed + Reverb")],
+        );
+        let normal_titles: Vec<&str> = normal_page.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(normal_titles, ["Songs", "Videos & remixes"]);
+        assert_eq!(
+            normal_page.sections[1].items.iter().map(|i| i.video_id.as_str()).collect::<Vec<_>>(),
+            ["v1", "yt2"]
+        );
+        assert!(query_wants_remix("dj komang"));
+        assert!(query_wants_remix("the shade slowed"));
+        assert!(!query_wants_remix("daniel caesar"));
+        assert!(query_allows_ai("ai cover"));
+        assert!(!query_allows_ai("the shade remix"));
+    }
+
+    #[test]
+    fn parses_youtube_web_video_renderers() {
+        let raw = json!({
+            "contents": {
+                "twoColumnSearchResultsRenderer": {
+                    "primaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [{
+                                "itemSectionRenderer": {
+                                    "contents": [
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "CmaAmMY2GVI",
+                                                "title": { "runs": [{ "text": "Rex Orange County - THE SHADE (REMIX)" }] },
+                                                "ownerText": { "runs": [{
+                                                    "text": "DJ Test",
+                                                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UCabc" } }
+                                                }] },
+                                                "shortViewCountText": { "simpleText": "2.4M views" },
+                                                "lengthText": { "simpleText": "3:32" },
+                                                "thumbnail": { "thumbnails": [{ "url": "//i.ytimg.com/vi/CmaAmMY2GVI/hqdefault.jpg", "width": 480 }] }
+                                            }
+                                        },
+                                        {
+                                            "videoRenderer": {
+                                                "videoId": "CmaAmMY2GVI",
+                                                "title": { "runs": [{ "text": "Duplicate" }] }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }]
+                        }
+                    }
+                }
+            }
+        });
+        let parsed = parse_web_videos(&raw);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].video_id, "CmaAmMY2GVI");
+        assert_eq!(parsed[0].title, "Rex Orange County - THE SHADE (REMIX)");
+        assert_eq!(parsed[0].subtitle, "DJ Test • 2.4M views");
+        assert_eq!(parsed[0].duration, "3:32");
+        assert_eq!(parsed[0].artist_id, "UCabc");
+        assert_eq!(parsed[0].thumb, "https://i.ytimg.com/vi/CmaAmMY2GVI/hqdefault.jpg");
+    }
+
+    #[test]
+    fn parses_youtube_suggestions_deduped_and_capped() {
+        let raw = json!([
+            "the shade rem",
+            [
+                "the shade remix",
+                "  The Shade Remix  ",
+                "dj the shade slow bass",
+                "the shade mashup",
+                "the shade slowed",
+                "the shade edit",
+                "the shade bootleg",
+                "overflow item"
+            ]
+        ]);
+        let list = parse_suggestions(&raw);
+        assert_eq!(list.len(), 6);
+        assert_eq!(list[0], "the shade remix");
+        assert_eq!(list[1], "dj the shade slow bass");
+        assert_eq!(list[5], "the shade bootleg");
     }
 
     #[test]

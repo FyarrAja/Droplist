@@ -1,1 +1,6 @@
-- Songs no longer get stuck when one YouTube server stops responding
+- Search now includes regular YouTube uploads (remixes, DJ edits, slowed, mashups, covers)
+- Added persistent search history and live YouTube autocomplete suggestions with keyboard navigation
+- Added instant search filter pills (All, Songs, Videos & remixes, Albums & more)
+- Android: fixed post-login playback with multi-client fallback (VISIONOS, IOS, authenticated WEB_REMIX)
+- Android: playing a single song from Home, Mix, or Search now starts a genre-matched radio queue
+- Android: improved contrast on the Queue panel and surfaced playback errors on every player tab

@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const RECENT_LIMIT: usize = 100;
+const SEARCH_HISTORY_LIMIT: usize = 12;
 const CACHED_PAGES: usize = 10;
 const PAGES_KEPT_ON_TRIM: usize = 4;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(200);
@@ -137,6 +138,7 @@ pub struct Saved {
     pub liked: Vec<Item>,
     pub signed_out_liked: Option<Vec<Item>>,
     pub recent: Vec<Item>,
+    pub search_history: Vec<String>,
     pub pinned: Vec<Item>,
     pub sidebar: SidebarLayout,
     pub visitor: String,
@@ -258,6 +260,7 @@ impl Default for Saved {
             liked: Vec::new(),
             signed_out_liked: None,
             recent: Vec::new(),
+            search_history: Vec::new(),
             pinned: Vec::new(),
             sidebar: SidebarLayout::default(),
             visitor: String::new(),
@@ -348,9 +351,22 @@ fn share_link(item: &Item) -> String {
     String::new()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchFilter {
+    #[default]
+    All,
+    Songs,
+    Videos,
+    Other,
+}
+
 #[derive(Clone)]
 pub enum Action {
     Go(Route),
+    SubmitSearch(String),
+    RemoveSearchHistory(String),
+    ClearSearchHistory,
+    SearchFilter(SearchFilter),
     Back,
     Forward,
     Reload,
@@ -481,6 +497,7 @@ enum Event {
     WallpaperThumb(u64, String, egui::ColorImage),
     WallpaperApplied(u64, String, String, String, bool, Result<egui::ColorImage, String>),
     Page(Route, Ticket, Result<Box<Page>, String>),
+    Suggestions(String, Vec<String>),
     Part(Ticket, usize, Vec<Section>),
     CachedHome(Ticket, Vec<Section>),
     FullSection(Route, Ticket, usize, Target, Vec<Item>),
@@ -573,6 +590,11 @@ pub struct App {
     pub query: String,
     pub typed: Option<Instant>,
     pub focus_search: bool,
+    pub search_history_open: bool,
+    pub search_suggestions: Vec<String>,
+    pub search_cursor: Option<usize>,
+    pub search_filter: SearchFilter,
+    pub suggest_query: String,
     pub expanded: bool,
     pub lyrics: Option<(String, Words)>,
     pub translation: Option<(String, String, Translation)>,
@@ -736,6 +758,11 @@ impl App {
             query: String::new(),
             typed: None,
             focus_search: false,
+            search_history_open: false,
+            search_suggestions: Vec::new(),
+            search_cursor: None,
+            search_filter: SearchFilter::All,
+            suggest_query: String::new(),
             expanded: false,
             lyrics: None,
             translation: None,
@@ -1350,6 +1377,12 @@ impl App {
                     }
                 }
                 Event::Part(..) => {}
+                Event::Suggestions(asked, items) => {
+                    if self.query.trim().eq_ignore_ascii_case(&asked) {
+                        self.search_suggestions = items;
+                        self.search_cursor = None;
+                    }
+                }
                 Event::CachedHome(ticket, sections)
                     if self.ledger.is_current(&Route::Home, ticket)
                         && !self.yt.signed_in()
@@ -1632,6 +1665,20 @@ impl App {
                 Typing::Idle => {}
             }
         }
+        let suggest_target = self.query.trim().to_owned();
+        if suggest_target.chars().count() < 2 || links::parse(&suggest_target).is_some() {
+            if !self.search_suggestions.is_empty() || !self.suggest_query.is_empty() {
+                self.search_suggestions.clear();
+                self.suggest_query.clear();
+                self.search_cursor = None;
+            }
+        } else if !self.suggest_query.eq_ignore_ascii_case(&suggest_target) && self.search_history_open {
+            self.suggest_query = suggest_target.clone();
+            self.background(move |yt| {
+                let items = yt.suggest(&suggest_target).unwrap_or_default();
+                Some(Event::Suggestions(suggest_target, items))
+            });
+        }
         if let Some(notice) = &self.notice {
             let left = notice.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1663,7 +1710,8 @@ impl App {
                 self.pages.insert(Route::Home, load);
             }
             (_, Ok(mut page)) => {
-                if self.saved.block_ai_music {
+                let allow_ai = matches!(&route, Route::Search(q) if crate::ytm::query_allows_ai(q));
+                if self.saved.block_ai_music && !allow_ai {
                     page.sections.retain_mut(|section| {
                         section.items.retain(|item| !crate::ytm::is_ai_generated(item));
                         !section.items.is_empty()
@@ -1821,11 +1869,51 @@ impl App {
         out
     }
 
+    fn record_search(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.chars().count() < 2 || links::parse(trimmed).is_some() {
+            return;
+        }
+        self.saved.search_history.retain(|entry| !entry.eq_ignore_ascii_case(trimmed));
+        self.saved.search_history.insert(0, trimmed.to_owned());
+        self.saved.search_history.truncate(SEARCH_HISTORY_LIMIT);
+    }
+
     fn apply(&mut self, action: Action, playback: &mut Playback) {
         match action {
             Action::Go(route) => {
                 self.expanded = false;
                 self.go(submitted(route));
+            }
+            Action::SubmitSearch(raw) => {
+                let trimmed = raw.trim().to_owned();
+                if trimmed.is_empty() {
+                    return;
+                }
+                self.query = trimmed.clone();
+                self.typed = None;
+                self.search_history_open = false;
+                self.search_cursor = None;
+                self.search_filter = SearchFilter::All;
+                self.suggest_query = trimmed.clone();
+                self.search_suggestions.clear();
+                self.expanded = false;
+                self.record_search(&trimmed);
+                self.go(submitted(Route::Search(trimmed)));
+            }
+            Action::RemoveSearchHistory(term) => {
+                self.saved.search_history.retain(|entry| !entry.eq_ignore_ascii_case(&term));
+                self.search_cursor = None;
+            }
+            Action::ClearSearchHistory => {
+                self.saved.search_history.clear();
+                self.search_cursor = None;
+                if self.search_suggestions.is_empty() {
+                    self.search_history_open = false;
+                }
+            }
+            Action::SearchFilter(filter) => {
+                self.search_filter = filter;
             }
             Action::Back if self.expanded => self.expanded = false,
             Action::Back if self.at > 0 => self.step(self.at - 1),
@@ -1857,6 +1945,9 @@ impl App {
                 }
             }
             Action::Play(items, index) => {
+                if let Route::Search(query) = self.route().clone() {
+                    self.record_search(&query);
+                }
                 let growing = self.growing_list(&items);
                 self.play(playback, items, index);
                 self.growing = growing;
@@ -3197,6 +3288,11 @@ impl App {
             query: String::new(),
             typed: None,
             focus_search: false,
+            search_history_open: false,
+            search_suggestions: Vec::new(),
+            search_cursor: None,
+            search_filter: SearchFilter::All,
+            suggest_query: String::new(),
             expanded: false,
             lyrics: None,
             translation: None,
@@ -3334,6 +3430,30 @@ mod tests {
 
         settle_typing(&mut app, "daft punk");
         assert!(*app.route() == Route::Search("daft punk".into()));
+    }
+
+    #[test]
+    fn search_history_dedupes_caps_and_skips_links() {
+        let mut app = App::offline(Saved::default(), None);
+        app.act(Action::SubmitSearch("https://youtu.be/dQw4w9WgXcQ".into()));
+        app.act(Action::SubmitSearch("a".into()));
+        assert!(app.saved.search_history.is_empty());
+
+        app.act(Action::SubmitSearch("The Shade Remix".into()));
+        app.act(Action::SubmitSearch("daniel caesar".into()));
+        app.act(Action::SubmitSearch("the shade remix".into()));
+        assert_eq!(app.saved.search_history, ["the shade remix", "daniel caesar"]);
+
+        for i in 0..15 {
+            app.act(Action::SubmitSearch(format!("lagu {i}")));
+        }
+        assert_eq!(app.saved.search_history.len(), SEARCH_HISTORY_LIMIT);
+        assert_eq!(app.saved.search_history[0], "lagu 14");
+
+        app.act(Action::RemoveSearchHistory("LAGU 14".into()));
+        assert_eq!(app.saved.search_history[0], "lagu 13");
+        app.act(Action::ClearSearchHistory);
+        assert!(app.saved.search_history.is_empty());
     }
 
     #[test]

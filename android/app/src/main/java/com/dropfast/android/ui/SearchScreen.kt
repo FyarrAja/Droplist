@@ -35,6 +35,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,11 +58,13 @@ import com.dropfast.android.model.TrackItem
 import dev.chrisbanes.haze.HazeState
 
 private val QUICK_SEARCHES = listOf("Pop Indonesia", "Lo-fi", "R&B", "Jazz", "Rock", "Acoustic", "Phonk")
+private val SEARCH_FILTERS = listOf("Semua", "Lagu", "Video & Remix", "Album & Playlist")
 
 @Composable
 fun SearchScreen(
     query: String,
     sections: List<SectionBlock>,
+    suggestions: List<String> = emptyList(),
     searchHistory: List<String>,
     searchPlayedHistory: List<TrackItem>,
     loading: Boolean,
@@ -87,6 +93,7 @@ fun SearchScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    var activeFilter by remember(query) { mutableStateOf("Semua") }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -152,6 +159,33 @@ fun SearchScreen(
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Bersihkan", tint = DropfastColors.Muted, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+
+        if (query.isNotBlank() && suggestions.isNotEmpty()) {
+            item(key = "suggest-chips", contentType = "chips") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(suggestions) { sug ->
+                        Box(
+                            modifier = Modifier
+                                .pressScale(0.94f)
+                                .clip(CircleShape)
+                                .background(Color(0x1EFFFFFF))
+                                .border(0.8.dp, Color(0x2EFFFFFF), CircleShape)
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    onSubmitImmediate(sug)
+                                }
+                                .padding(horizontal = 13.dp, vertical = 7.dp)
+                        ) {
+                            Text(sug, style = MaterialTheme.typography.bodySmall, color = DropfastColors.Text)
+                        }
                     }
                 }
             }
@@ -296,8 +330,43 @@ fun SearchScreen(
                 )
             }
         } else {
+            if (sections.size > 1) {
+                item(key = "search-filters", contentType = "chips") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(SEARCH_FILTERS) { label ->
+                            val selected = activeFilter == label
+                            Box(
+                                modifier = Modifier
+                                    .pressScale(0.94f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) DropfastColors.Text else Color(0x18FFFFFF))
+                                    .border(0.8.dp, if (selected) Color.Transparent else Color(0x26FFFFFF), CircleShape)
+                                    .clickable { activeFilter = label }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) Color(0xFF121214) else DropfastColors.Muted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val visibleSections = sections.filter { sec ->
+                when (activeFilter) {
+                    "Lagu" -> sec.title.equals("Lagu", true) || sec.title.equals("Hasil teratas", true)
+                    "Video & Remix" -> sec.title.equals("Video & Remix", true) || sec.title.equals("Hasil teratas", true)
+                    "Album & Playlist" -> sec.title.equals("Album", true) || sec.title.equals("Playlist", true) || sec.title.equals("Hasil teratas", true)
+                    else -> true
+                }
+            }
             // Truly virtualize every search song row at LazyColumn level so results never eagerly compose 50+ rows at once.
-            sections.forEachIndexed { secIdx, section ->
+            visibleSections.forEachIndexed { secIdx, section ->
                 val secTitle = section.title.ifBlank { "Hasil" }
                 val isTopResult = section.title.equals("Hasil teratas", true) && section.items.isNotEmpty()
                 item(key = "hdr_${secIdx}_$secTitle", contentType = "header") {

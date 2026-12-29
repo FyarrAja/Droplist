@@ -112,12 +112,12 @@ class PlaybackController(
                         } else if (retriedCurrentId != cur.videoId) {
                             retriedCurrentId = cur.videoId
                             api.invalidateStream(cur.videoId)
-                            loadAndPlay(cur, _state.value.positionMs, forceRefresh = true)
+                            loadAndPlay(cur, _state.value.positionMs, forceRefresh = true, useFallbackClient = true)
                         } else {
                             _state.value = _state.value.copy(
                                 isLoading = false,
                                 isPlaying = false,
-                                error = "Gagal memutar ${cur.title}"
+                                error = "Gagal memutar ${cur.title} (${error.errorCodeName})"
                             )
                         }
                     }
@@ -150,6 +150,45 @@ class PlaybackController(
                 } else {
                     // Slow down idle polling when paused to conserve battery & wakeups.
                     delay(1200)
+                }
+            }
+        }
+    }
+
+    fun playSingleWithRadio(track: TrackItem, startPosMs: Long = 0L) {
+        if (!track.isSong) return
+        val mc = mediaController
+        if (startPosMs == 0L && track.videoId == _state.value.currentTrack?.videoId && mc != null && mc.mediaItemCount > 0) {
+            if (!mc.isPlaying) mc.play()
+            return
+        }
+        radioJob?.cancel()
+        unshuffledQueue = listOf(track)
+        _state.value = _state.value.copy(
+            queue = listOf(track),
+            currentIndex = 0,
+            durationMs = track.parsedDurationMs(),
+            positionMs = startPosMs,
+            error = null
+        )
+        triedFallbackForId = ""
+        retriedCurrentId = ""
+        loadAndPlay(track, startPosMs)
+
+        // Immediately build a genre/vibe-matched shuffled radio queue like Spotify Autoplay.
+        val allowRegional = api.isRegionalTrack(track)
+        radioJob = scope.launch {
+            api.radio(track.videoId, allowRegional = allowRegional).onSuccess { more ->
+                val latest = _state.value
+                if (latest.currentTrack?.videoId != track.videoId) return@onSuccess
+                val existingIds = latest.queue.map { it.videoId }.toSet()
+                val unique = more.filter { it.videoId !in existingIds }.take(25).shuffled()
+                if (unique.isNotEmpty()) {
+                    val nextQ = latest.queue + unique
+                    unshuffledQueue = nextQ
+                    _state.value = latest.copy(queue = nextQ)
+                    store.saveQueue(nextQ, latest.currentIndex, latest.positionMs)
+                    prefetchUpcoming()
                 }
             }
         }
@@ -270,7 +309,12 @@ class PlaybackController(
         DropfastPlaybackService.instance?.applyAudioEffects()
     }
 
-    private fun loadAndPlay(track: TrackItem, seekMs: Long, forceRefresh: Boolean = false) {
+    private fun loadAndPlay(
+        track: TrackItem,
+        seekMs: Long,
+        forceRefresh: Boolean = false,
+        useFallbackClient: Boolean = false
+    ) {
         playJob?.cancel()
         _state.value = _state.value.copy(isLoading = true, error = null, positionMs = seekMs)
         store.pushHistory(track)
@@ -282,7 +326,7 @@ class PlaybackController(
         }
 
         playJob = scope.launch {
-            val res = api.resolveStream(track.videoId, forceRefresh = forceRefresh)
+            val res = api.resolveStream(track.videoId, forceRefresh = forceRefresh, useFallbackClient = useFallbackClient)
             res.onSuccess { stream ->
                 lastStream = stream
                 if (mediaController == null) {
@@ -339,11 +383,12 @@ class PlaybackController(
         val track = cur.currentTrack ?: return
         if (cur.queue.size - cur.currentIndex > 2) return
         if (radioJob?.isActive == true) return
+        val allowRegional = api.isRegionalTrack(track)
         radioJob = scope.launch {
-            api.radio(track.videoId).onSuccess { more ->
+            api.radio(track.videoId, allowRegional = allowRegional).onSuccess { more ->
                 val latest = _state.value
                 val existingIds = latest.queue.map { it.videoId }.toSet()
-                val unique = more.filter { it.videoId !in existingIds }.take(15)
+                val unique = more.filter { it.videoId !in existingIds }.take(20).shuffled()
                 if (unique.isNotEmpty()) {
                     val nextQ = latest.queue + unique
                     _state.value = latest.copy(queue = nextQ)
@@ -387,8 +432,9 @@ class PlaybackController(
     fun togglePlayPause() {
         val mc = mediaController
         val cur = _state.value.currentTrack ?: return
-        if (mc == null || mc.mediaItemCount == 0) {
-            loadAndPlay(cur, _state.value.positionMs)
+        if (mc == null || mc.mediaItemCount == 0 || _state.value.error != null) {
+            api.invalidateStream(cur.videoId)
+            loadAndPlay(cur, _state.value.positionMs, forceRefresh = true, useFallbackClient = _state.value.error != null)
         } else if (mc.isPlaying) {
             mc.pause()
         } else {
