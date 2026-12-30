@@ -3,14 +3,12 @@ package com.dropfast.android.data
 import android.content.Context
 import com.dropfast.android.model.AccentTheme
 import com.dropfast.android.model.BackdropMode
-import com.dropfast.android.model.CustomMixRule
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
-import com.dropfast.android.model.TransitionMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -210,49 +208,6 @@ class DropfastStore(context: Context) {
         commit(_state.value.copy(soundBypass = bypass))
     }
 
-    fun setTransitionMode(mode: TransitionMode) {
-        commit(_state.value.copy(transitionMode = mode, automixSecs = mode.defaultSecs, autoMixSmart = false))
-    }
-
-    fun setAutomixSecs(secs: Int) {
-        commit(_state.value.copy(automixSecs = secs.coerceIn(2, 12)))
-    }
-
-    fun setAutoMixEnabled(enabled: Boolean) {
-        commit(_state.value.copy(autoMixEnabled = enabled))
-    }
-
-    fun setAutoMixSmart(enabled: Boolean) {
-        commit(_state.value.copy(autoMixSmart = enabled))
-    }
-
-    fun setDefaultMixTiming(cueInSecs: Int, outroOffsetSecs: Int) {
-        commit(
-            _state.value.copy(
-                mixCueInSecs = cueInSecs.coerceIn(0, 45),
-                mixOutroOffsetSecs = outroOffsetSecs.coerceIn(0, 20)
-            )
-        )
-    }
-
-    fun saveCustomMixRule(videoId: String, rule: CustomMixRule) {
-        if (videoId.isBlank()) return
-        val next = _state.value.customMixRules.toMutableMap()
-        next[videoId] = rule.copy(
-            durationSecs = rule.durationSecs.coerceIn(2, 12),
-            cueInSecs = rule.cueInSecs.coerceIn(0, 45),
-            outroOffsetSecs = rule.outroOffsetSecs.coerceIn(0, 20)
-        )
-        commit(_state.value.copy(customMixRules = next))
-    }
-
-    fun removeCustomMixRule(videoId: String) {
-        if (videoId !in _state.value.customMixRules) return
-        val next = _state.value.customMixRules.toMutableMap()
-        next.remove(videoId)
-        commit(_state.value.copy(customMixRules = next))
-    }
-
     fun setAccentTheme(theme: AccentTheme) {
         commit(_state.value.copy(accentTheme = theme))
     }
@@ -281,8 +236,6 @@ class DropfastStore(context: Context) {
                 soundFilter = data.soundFilter.coerceIn(0f, 1f),
                 soundLofi = data.soundLofi,
                 sound8d = data.sound8d,
-                automixSecs = data.automixSecs.coerceIn(2, 12),
-                transitionMode = data.transitionMode,
                 eqPreset = data.eqPreset,
                 customBandsDb = if (data.customBandsDb.size >= 7) data.customBandsDb.take(7) else cur.customBandsDb,
                 accentTheme = data.accentTheme,

@@ -28,7 +28,6 @@ import com.dropfast.android.model.EqPreset
 
 class DropfastPlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
-    private var mixPlayer: ExoPlayer? = null
     private var httpFactory: DefaultHttpDataSource.Factory? = null
     private var mediaSession: MediaSession? = null
     private val dsp = DropfastDspProcessor()
@@ -163,45 +162,6 @@ class DropfastPlaybackService : MediaSessionService() {
         player?.playbackParameters = PlaybackParameters(spd, spd)
     }
 
-    @OptIn(UnstableApi::class)
-    fun startDeckB(url: String, initialVol: Float, startPosMs: Long = 0L) {
-        stopDeckB()
-        val factory = httpFactory ?: return
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
-        val exoB = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
-            .setAudioAttributes(audioAttrs, false)
-            .build()
-        exoB.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
-        if (startPosMs > 0L) {
-            exoB.seekTo(startPosMs)
-        }
-        exoB.volume = initialVol.coerceIn(0f, 1f)
-        exoB.prepare()
-        exoB.play()
-        mixPlayer = exoB
-    }
-
-    fun setMixVolumes(volA: Float, volB: Float, transitionFilterOpen: Float = 1f) {
-        player?.volume = volA.coerceIn(0f, 1f)
-        mixPlayer?.volume = volB.coerceIn(0f, 1f)
-        dsp.setTransitionFilter(transitionFilterOpen)
-    }
-
-    fun getDeckBPositionMs(): Long = mixPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
-
-    fun stopDeckB() {
-        mixPlayer?.run {
-            stop()
-            release()
-        }
-        mixPlayer = null
-        dsp.setTransitionFilter(1f)
-    }
-
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -210,7 +170,6 @@ class DropfastPlaybackService : MediaSessionService() {
         if (stopWhenClosed) {
             exo?.pause()
             exo?.stop()
-            stopDeckB()
             stopSelf()
             return
         }
@@ -221,7 +180,6 @@ class DropfastPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         audioManager?.unregisterAudioDeviceCallback(deviceCallback)
-        stopDeckB()
         instance = null
         mediaSession?.run {
             player.release()

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -90,6 +91,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,10 +105,14 @@ import com.dropfast.android.data.DropfastStore
 import com.dropfast.android.data.InnerTubeClient
 import com.dropfast.android.data.ListenRelayClient
 import com.dropfast.android.data.ListenSessionState
+import com.dropfast.android.data.PlaylistLinkKind
+import com.dropfast.android.data.PlaylistLinkSync
 import com.dropfast.android.data.ReleaseUpdate
 import com.dropfast.android.data.RoomState
 import com.dropfast.android.data.UpdateChecker
 import com.dropfast.android.data.exportBackupJson
+import com.dropfast.android.data.exportCsv
+import com.dropfast.android.data.exportM3u8
 import com.dropfast.android.data.importBackupJson
 import com.dropfast.android.data.parseM3u
 import kotlinx.serialization.json.buildJsonObject
@@ -391,6 +397,47 @@ fun DropfastRoot(
     var collectionTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var collectionLoading by remember { mutableStateOf(false) }
     var collectionError by remember { mutableStateOf<String?>(null) }
+    var pendingExportTracks by remember { mutableStateOf<List<TrackItem>?>(null) }
+
+    val exportM3u8Launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        val src = pendingExportTracks ?: (store.state.value.allLiked + store.state.value.history)
+        pendingExportTracks = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val payload = exportM3u8(src)
+            val count = payload.lineSequence().count { it.startsWith("https://") }
+            val res = runCatching {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Tidak bisa menulis file .m3u8")
+            }
+            withContext(Dispatchers.Main) {
+                backupStatus = res.fold(
+                    onSuccess = { "Berhasil mengekspor $count lagu ke .m3u8." },
+                    onFailure = { it.message ?: "Gagal mengekspor .m3u8." }
+                )
+            }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val src = pendingExportTracks ?: (store.state.value.allLiked + store.state.value.history)
+        pendingExportTracks = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val payload = exportCsv(src)
+            val count = (payload.lineSequence().count { it.isNotBlank() } - 1).coerceAtLeast(0)
+            val res = runCatching {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Tidak bisa menulis file .csv")
+            }
+            withContext(Dispatchers.Main) {
+                backupStatus = res.fold(
+                    onSuccess = { "Berhasil mengekspor $count lagu ke .csv (kompatibel Spotify/Apple Music converter)." },
+                    onFailure = { it.message ?: "Gagal mengekspor .csv." }
+                )
+            }
+        }
+    }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -924,7 +971,17 @@ fun DropfastRoot(
                 onPlayTrack = { idx -> playback.playFromList(collectionTracks, idx) },
                 onAddNext = { playback.addToQueueNext(it) },
                 onAddToPlaylist = { playlistTarget = it },
-                onToggleLike = { playback.toggleLikeWithSync(it) }
+                onToggleLike = { playback.toggleLikeWithSync(it) },
+                onExportM3u8 = {
+                    val safeName = collectionTitle.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').ifBlank { "playlist" }
+                    pendingExportTracks = collectionTracks
+                    exportM3u8Launcher.launch("$safeName.m3u8")
+                },
+                onExportCsv = {
+                    val safeName = collectionTitle.replace(Regex("[^A-Za-z0-9_-]+"), "_").trim('_').ifBlank { "playlist" }
+                    pendingExportTracks = collectionTracks
+                    exportCsvLauncher.launch("$safeName.csv")
+                }
             )
         }
 
@@ -1044,7 +1101,6 @@ fun DropfastRoot(
             exit = slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(200))
         ) {
             val fullState by playback.state.collectAsState()
-            val curMix by playback.mixState.collectAsState()
             val playerActions = remember(playback) {
                 PlayerSheetActions(
                     onDismiss = { showPlayer = false },
@@ -1071,20 +1127,6 @@ fun DropfastRoot(
                     onSetSoundReverb = { playback.setSoundReverb(it) },
                     onSetSoundLofi = { playback.setSoundLofi(it) },
                     onSetSound8d = { playback.setSound8d(it) },
-                    onStartMix = { playback.startMix(it) },
-                    onCancelMix = { playback.cancelMix() },
-                    onMixBlendChange = { playback.setMixBlend(it) },
-                    onSearchMixTracks = { q ->
-                        api.search(q).getOrNull()?.flatMap { it.items }?.filter { it.isSong }?.distinctBy { it.videoId }.orEmpty()
-                    },
-                    onStageMixTarget = { playback.stageMixTarget(it) },
-                    onSetAutoMixEnabled = { playback.setAutoMixEnabled(it) },
-                    onSetAutoMixSmart = { playback.setAutoMixSmart(it) },
-                    onSetDefaultMixTiming = { c, o -> playback.setDefaultMixTiming(c, o) },
-                    onSaveCustomMixRule = { id, rule -> playback.saveCustomMixRule(id, rule) },
-                    onRemoveCustomMixRule = { playback.removeCustomMixRule(it) },
-                    onSetTransitionMode = { playback.setTransitionMode(it) },
-                    onSetAutomixSecs = { playback.setAutomixSecs(it) },
                     onSetLyricStyle = { store.setLyricStyle(it) },
                     onOpenSleepClock = {
                         showPlayer = false
@@ -1097,7 +1139,6 @@ fun DropfastRoot(
             PlayerSheet(
                 playback = fullState,
                 library = library,
-                mixState = curMix,
                 actions = playerActions
             )
         }
@@ -1120,19 +1161,11 @@ fun DropfastRoot(
             enter = fadeIn(tween(200)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.94f),
             exit = fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.95f)
         ) {
-            val pbMix by playback.mixState.collectAsState()
-            val pbQ by playback.state.collectAsState()
-            val profileCandidates = remember(pbQ.queue, pbQ.currentIndex, library.liked, library.history) {
-                pbQ.queue.drop((pbQ.currentIndex + 1).coerceAtLeast(0)) + library.allLiked + library.history
-            }
             ProfileSettingsSheet(
                 library = library,
                 sleepMinutesLeft = sleepMinutesLeft,
                 hazeState = backdropHaze,
                 initialTab = profileInitialTab,
-                currentTrack = currentTrack,
-                mixState = pbMix,
-                mixCandidates = profileCandidates,
                 backupStatus = backupStatus,
                 onDismiss = {
                     showProfile = false
@@ -1163,26 +1196,58 @@ fun DropfastRoot(
                 onSetStopOnClose = { store.setStopOnClose(it) },
                 onExportBackup = { exportBackupLauncher.launch("Dropfast-backup.json") },
                 onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                onImportM3u = { importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "text/*", "*/*")) },
+                onExportM3u8 = {
+                    pendingExportTracks = store.state.value.allLiked + playback.state.value.queue + store.state.value.history
+                    exportM3u8Launcher.launch("Dropfast-playlist.m3u8")
+                },
+                onExportCsv = {
+                    pendingExportTracks = store.state.value.allLiked + playback.state.value.queue + store.state.value.history
+                    exportCsvLauncher.launch("Dropfast-playlist.csv")
+                },
+                onImportM3u = { importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "text/csv", "text/*", "*/*")) },
+                onSyncPlaylistLink = { rawUrl ->
+                    scope.launch {
+                        backupStatus = "Membaca link playlist..."
+                        PlaylistLinkSync.fetchRemote(rawUrl).onFailure { err ->
+                            backupStatus = err.message ?: "Gagal membaca link playlist."
+                        }.onSuccess { (kind, remote) ->
+                            when (kind) {
+                                is PlaylistLinkKind.YouTube -> {
+                                    val browseId = if (kind.listId.startsWith("VL")) kind.listId else "VL${kind.listId}"
+                                    api.browse(browseId).onSuccess { (_, tracks) ->
+                                        val songs = tracks.filter { it.isSong }
+                                        if (songs.isEmpty()) {
+                                            backupStatus = "Playlist YouTube kosong atau privat."
+                                        } else {
+                                            playback.playFromList(songs, 0)
+                                            backupStatus = "Sinkron YouTube selesai: ${songs.size} lagu diputar ke antrean."
+                                        }
+                                    }.onFailure {
+                                        backupStatus = it.message ?: "Gagal memuat playlist YouTube."
+                                    }
+                                }
+                                else -> {
+                                    val pl = remote ?: return@onSuccess
+                                    backupStatus = "${pl.sourceLabel}: menyinkronkan ${pl.queries.size} lagu dari \"${pl.title}\"..."
+                                    val resolved = PlaylistLinkSync.resolveQueriesToTracks(pl.queries, api) { done, total ->
+                                        backupStatus = "Menyinkronkan \"${pl.title}\" ($done/$total)..."
+                                    }
+                                    if (resolved.isEmpty()) {
+                                        backupStatus = "Tidak ada lagu yang cocok ditemukan."
+                                    } else {
+                                        playback.playFromList(resolved, 0)
+                                        backupStatus = "Selesai! ${resolved.size} lagu dari \"${pl.title}\" (${pl.sourceLabel}) masuk antrean."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
                 onSetEqPreset = { playback.setEqPreset(it) },
                 onSetCustomBand = { i, db -> playback.setCustomBand(i, db) },
                 onSetBassBoost = { e, s -> playback.setBassBoost(e, s) },
                 onSetSpatialAudio = { playback.setSpatialAudio(it) },
                 onSetSoundBypass = { playback.setSoundBypass(it) },
-                onStartMix = { playback.startMix(it) },
-                onCancelMix = { playback.cancelMix() },
-                onMixBlendChange = { playback.setMixBlend(it) },
-                onSearchMixTracks = { q ->
-                    api.search(q).getOrNull()?.flatMap { it.items }?.filter { it.isSong }?.distinctBy { it.videoId }.orEmpty()
-                },
-                onStageMixTarget = { playback.stageMixTarget(it) },
-                onSetAutoMixEnabled = { playback.setAutoMixEnabled(it) },
-                onSetAutoMixSmart = { playback.setAutoMixSmart(it) },
-                onSetDefaultMixTiming = { c, o -> playback.setDefaultMixTiming(c, o) },
-                onSaveCustomMixRule = { id, rule -> playback.saveCustomMixRule(id, rule) },
-                onRemoveCustomMixRule = { playback.removeCustomMixRule(it) },
-                onSetTransitionMode = { playback.setTransitionMode(it) },
-                onSetAutomixSecs = { playback.setAutomixSecs(it) },
                 onSetSoundStyle = { playback.setSoundStyle(it) },
                 onSetSoundSpeed = { playback.setSoundSpeed(it) },
                 onSetSoundFilter = { playback.setSoundFilter(it) },
@@ -1504,8 +1569,11 @@ private fun CollectionScreen(
     onPlayTrack: (Int) -> Unit,
     onAddNext: (TrackItem) -> Unit,
     onAddToPlaylist: (TrackItem) -> Unit,
-    onToggleLike: (TrackItem) -> Unit
+    onToggleLike: (TrackItem) -> Unit,
+    onExportM3u8: () -> Unit = {},
+    onExportCsv: () -> Unit = {}
 ) {
+    var showExportBar by remember { mutableStateOf(false) }
     // Edge-to-edge smoked obsidian veil removes the harsh cut below the status bar and tames busy wallpapers.
     Box(modifier = Modifier.fillMaxSize().background(Color(0xDA0A0A0E))) {
         if (item.thumb.isNotBlank()) {
@@ -1563,6 +1631,17 @@ private fun CollectionScreen(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (tracks.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .softGlass(CircleShape, tintColor = Color(0x36FFFFFF), rimAlpha = 0.78f, sheenAlpha = 0.13f)
+                            .clickable { showExportBar = !showExportBar },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.FileDownload, contentDescription = "Ekspor playlist", tint = DropfastColors.Text, modifier = Modifier.size(19.dp))
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .size(38.dp)
@@ -1576,6 +1655,37 @@ private fun CollectionScreen(
                         tint = if (isSaved) Color.White else DropfastColors.Muted,
                         modifier = Modifier.size(19.dp)
                     )
+                }
+            }
+
+            if (showExportBar && tracks.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(DropfastColors.Accent)
+                            .clickable { showExportBar = false; onExportM3u8() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Ekspor .m3u8", style = MaterialTheme.typography.labelSmall, color = DropfastColors.OnAccent, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x28FFFFFF))
+                            .border(0.7.dp, Color(0x40FFFFFF), CircleShape)
+                            .clickable { showExportBar = false; onExportCsv() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Ekspor .csv (All Platform)", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 

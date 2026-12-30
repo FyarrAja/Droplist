@@ -126,7 +126,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.isActive
-import com.dropfast.android.audio.MixUiState
 import com.dropfast.android.audio.PlaybackUiState
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.model.EQ_BAND_LABELS
@@ -136,7 +135,6 @@ import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
-import com.dropfast.android.model.TransitionMode
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
@@ -167,18 +165,6 @@ class PlayerSheetActions(
     val onSetSoundReverb: (Float) -> Unit = {},
     val onSetSoundLofi: (Boolean) -> Unit = {},
     val onSetSound8d: (Boolean) -> Unit = {},
-    val onStartMix: (TrackItem) -> Unit = {},
-    val onCancelMix: () -> Unit = {},
-    val onMixBlendChange: (Float) -> Unit = {},
-    val onSearchMixTracks: suspend (String) -> List<TrackItem> = { emptyList() },
-    val onStageMixTarget: (TrackItem?) -> Unit = {},
-    val onSetAutoMixEnabled: (Boolean) -> Unit = {},
-    val onSetAutoMixSmart: (Boolean) -> Unit = {},
-    val onSetDefaultMixTiming: (Int, Int) -> Unit = { _, _ -> },
-    val onSaveCustomMixRule: (String, com.dropfast.android.model.CustomMixRule) -> Unit = { _, _ -> },
-    val onRemoveCustomMixRule: (String) -> Unit = {},
-    val onSetTransitionMode: (TransitionMode) -> Unit = {},
-    val onSetAutomixSecs: (Int) -> Unit = {},
     val onSetLyricStyle: (LyricStyle) -> Unit = {},
     val onOpenSleepClock: () -> Unit = {},
     val onSetNormalize: (Boolean) -> Unit,
@@ -189,7 +175,6 @@ class PlayerSheetActions(
 fun PlayerSheet(
     playback: PlaybackUiState,
     library: PersistedLibrary,
-    mixState: MixUiState = MixUiState(),
     actions: PlayerSheetActions
 ) {
     val track = playback.currentTrack ?: return
@@ -263,7 +248,6 @@ fun PlayerSheet(
                 track = track,
                 playback = playback,
                 library = library,
-                mixState = mixState,
                 activeVibe = activeVibe,
                 isLiked = isLiked,
                 dspTag = dspTag,
@@ -276,7 +260,6 @@ fun PlayerSheet(
                 track = track,
                 playback = playback,
                 library = library,
-                mixState = mixState,
                 activeVibe = activeVibe,
                 isLiked = isLiked,
                 dspTag = dspTag,
@@ -295,7 +278,6 @@ private fun PlayerLandscapeBody(
     track: TrackItem,
     playback: PlaybackUiState,
     library: PersistedLibrary,
-    mixState: MixUiState,
     activeVibe: SongVibe,
     isLiked: Boolean,
     dspTag: String,
@@ -415,8 +397,6 @@ private fun PlayerLandscapeBody(
                     2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
                     else -> EqPanel(
                         library = library,
-                        playback = playback,
-                        mixState = mixState,
                         sleepMinutesLeft = playback.sleepMinutesLeft,
                         actions = actions
                     )
@@ -431,7 +411,6 @@ private fun PlayerPortraitBody(
     track: TrackItem,
     playback: PlaybackUiState,
     library: PersistedLibrary,
-    mixState: MixUiState,
     activeVibe: SongVibe,
     isLiked: Boolean,
     dspTag: String,
@@ -528,8 +507,6 @@ private fun PlayerPortraitBody(
                 2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
                 else -> EqPanel(
                     library = library,
-                    playback = playback,
-                    mixState = mixState,
                     sleepMinutesLeft = playback.sleepMinutesLeft,
                     actions = actions
                 )
@@ -1106,15 +1083,9 @@ private fun QueuePanel(
 @Composable
 private fun EqPanel(
     library: PersistedLibrary,
-    playback: PlaybackUiState,
-    mixState: MixUiState,
     sleepMinutesLeft: Int?,
     actions: PlayerSheetActions
 ) {
-    val mixCandidates = remember(playback.queue, library.liked, library.history) {
-        playback.queue.drop((playback.currentIndex + 1).coerceAtLeast(0)) + library.allLiked + library.history
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 6.dp),
@@ -1123,21 +1094,6 @@ private fun EqPanel(
         item {
             MixEqStudio(
                 library = library,
-                currentTrack = playback.currentTrack,
-                mixState = mixState,
-                mixCandidates = mixCandidates,
-                onSearchTracks = actions.onSearchMixTracks,
-                onStartMix = actions.onStartMix,
-                onCancelMix = actions.onCancelMix,
-                onMixBlendChange = actions.onMixBlendChange,
-                onStageMixTarget = actions.onStageMixTarget,
-                onSetAutoMixEnabled = actions.onSetAutoMixEnabled,
-                onSetAutoMixSmart = actions.onSetAutoMixSmart,
-                onSetDefaultMixTiming = actions.onSetDefaultMixTiming,
-                onSaveCustomMixRule = actions.onSaveCustomMixRule,
-                onRemoveCustomMixRule = actions.onRemoveCustomMixRule,
-                onSetTransitionMode = actions.onSetTransitionMode,
-                onSetAutomixSecs = actions.onSetAutomixSecs,
                 onSetEqPreset = actions.onSetEqPreset,
                 onSetCustomBand = actions.onSetCustomBand,
                 onSetBassBoost = actions.onSetBassBoost,

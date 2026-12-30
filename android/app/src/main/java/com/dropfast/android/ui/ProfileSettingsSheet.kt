@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -76,12 +77,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import com.dropfast.android.audio.DropfastPlaybackService
-import com.dropfast.android.audio.MixUiState
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.BuildConfig
 import com.dropfast.android.data.ReleaseUpdate
@@ -90,17 +91,15 @@ import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
-import com.dropfast.android.model.TrackItem
-import com.dropfast.android.model.TransitionMode
 import dev.chrisbanes.haze.HazeState
 import java.io.File
 
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Notifikasi update kini dicek otomatis di background (±15 menit via JobScheduler, tetap berjalan walau app ditutup & setelah restart HP)",
-    "Menu EQ 3 tab rapi (EQ, FX, Auto-Mix) dengan kurva 7-band sentuh langsung & slider cepat Bass / Vokal / Air",
-    "Dengar Bareng lebih bersih tanpa label gembok HTTPS, kode room otomatis huruf besar + tanda strip (XXXX-XXXX)"
+    "Menghapus total fitur Auto-Mix sesuai permintaan",
+    "Studio EQ & FX baru: kurva 7-band interaktif bercahaya, zona Sub/Bass-Vokal-Air, Tone Shaper cepat, dan kartu Sound Style 2×5",
+    "Ekspor .m3u8/.csv & Sinkron langsung dari link playlist Spotify, YouTube Music, Deezer, Apple Music, atau URL .m3u8/.csv + notifikasi update background"
 )
 
 @Composable
@@ -109,9 +108,6 @@ fun ProfileSettingsSheet(
     sleepMinutesLeft: Int?,
     hazeState: HazeState,
     initialTab: Int = 0,
-    currentTrack: TrackItem? = null,
-    mixState: MixUiState = MixUiState(),
-    mixCandidates: List<TrackItem> = emptyList(),
     backupStatus: String = "Ekspor atau pulihkan lagu favorit, riwayat, dan setelan suara dalam JSON.",
     onDismiss: () -> Unit,
     onOpenLogin: () -> Unit,
@@ -124,24 +120,15 @@ fun ProfileSettingsSheet(
     onSetStopOnClose: (Boolean) -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    onExportM3u8: () -> Unit = {},
+    onExportCsv: () -> Unit = {},
     onImportM3u: () -> Unit = {},
+    onSyncPlaylistLink: (String) -> Unit = {},
     onSetEqPreset: (EqPreset) -> Unit,
     onSetCustomBand: (Int, Float) -> Unit = { _, _ -> },
     onSetBassBoost: (Boolean, Int) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetSoundBypass: (Boolean) -> Unit = {},
-    onStartMix: (TrackItem) -> Unit = {},
-    onCancelMix: () -> Unit = {},
-    onMixBlendChange: (Float) -> Unit = {},
-    onSearchMixTracks: suspend (String) -> List<TrackItem> = { emptyList() },
-    onStageMixTarget: (TrackItem?) -> Unit = {},
-    onSetAutoMixEnabled: (Boolean) -> Unit = {},
-    onSetAutoMixSmart: (Boolean) -> Unit = {},
-    onSetDefaultMixTiming: (Int, Int) -> Unit = { _, _ -> },
-    onSaveCustomMixRule: (String, com.dropfast.android.model.CustomMixRule) -> Unit = { _, _ -> },
-    onRemoveCustomMixRule: (String) -> Unit = {},
-    onSetTransitionMode: (TransitionMode) -> Unit = {},
-    onSetAutomixSecs: (Int) -> Unit = {},
     onSetSoundStyle: (SoundStyle) -> Unit = {},
     onSetSoundSpeed: (Float) -> Unit = {},
     onSetSoundFilter: (Float) -> Unit = {},
@@ -317,21 +304,6 @@ fun ProfileSettingsSheet(
                             item {
                                 MixEqStudio(
                                     library = library,
-                                    currentTrack = currentTrack,
-                                    mixState = mixState,
-                                    mixCandidates = mixCandidates,
-                                    onSearchTracks = onSearchMixTracks,
-                                    onStartMix = onStartMix,
-                                    onCancelMix = onCancelMix,
-                                    onMixBlendChange = onMixBlendChange,
-                                    onStageMixTarget = onStageMixTarget,
-                                    onSetAutoMixEnabled = onSetAutoMixEnabled,
-                                    onSetAutoMixSmart = onSetAutoMixSmart,
-                                    onSetDefaultMixTiming = onSetDefaultMixTiming,
-                                    onSaveCustomMixRule = onSaveCustomMixRule,
-                                    onRemoveCustomMixRule = onRemoveCustomMixRule,
-                                    onSetTransitionMode = onSetTransitionMode,
-                                    onSetAutomixSecs = onSetAutomixSecs,
                                     onSetEqPreset = onSetEqPreset,
                                     onSetCustomBand = onSetCustomBand,
                                     onSetBassBoost = onSetBassBoost,
@@ -497,11 +469,35 @@ fun ProfileSettingsSheet(
                                     )
                                     GroupDivider()
                                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("Backup & Impor Playlist", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
+                                        var linkDraft by rememberSaveable { mutableStateOf("") }
+                                        Text("Backup, Ekspor & Sinkron Link", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            GlassInput(
+                                                value = linkDraft,
+                                                onValueChange = { linkDraft = it },
+                                                placeholder = "Tempel link Spotify / YT / Deezer / Apple / .m3u8",
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(DropfastColors.Accent)
+                                                    .clickable(enabled = linkDraft.trim().isNotEmpty()) { onSyncPlaylistLink(linkDraft.trim()) }
+                                                    .padding(horizontal = 14.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("Sinkron", style = MaterialTheme.typography.labelSmall, color = DropfastColors.OnAccent, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            ChipChoice("Ekspor JSON", true, Modifier.weight(1f), onExportBackup)
+                                            ChipChoice("Ekspor M3U8", true, Modifier.weight(1f), onExportM3u8)
+                                            ChipChoice("Ekspor CSV", false, Modifier.weight(1f), onExportCsv)
+                                            ChipChoice("Impor M3U/CSV", false, Modifier.weight(1f), onImportM3u)
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            ChipChoice("Backup JSON", false, Modifier.weight(1f), onExportBackup)
                                             ChipChoice("Restore JSON", false, Modifier.weight(1f), onImportBackup)
-                                            ChipChoice("Impor M3U", false, Modifier.weight(1f), onImportM3u)
                                         }
                                         Text(backupStatus, style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
                                     }

@@ -26,7 +26,7 @@ use crate::{APP_NAME, VERSION};
 use eframe::egui::{self, Key, Modifiers, PointerButton};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -147,74 +147,6 @@ fn default_one() -> f32 {
     1.0
 }
 
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TransitionMode {
-    #[default]
-    Smooth,
-    Club,
-    LoFi,
-    Quick,
-}
-
-impl TransitionMode {
-    pub const ALL: [Self; 4] = [Self::Smooth, Self::Club, Self::LoFi, Self::Quick];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Smooth => "Smooth",
-            Self::Club => "Club",
-            Self::LoFi => "Lo-fi",
-            Self::Quick => "Quick",
-        }
-    }
-
-    pub fn default_secs(self) -> u8 {
-        match self {
-            Self::Smooth => 6,
-            Self::Club => 4,
-            Self::LoFi => 5,
-            Self::Quick => 2,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CustomMixRule {
-    pub auto_mode: bool,
-    pub mode: TransitionMode,
-    pub duration_secs: u8,
-    pub cue_in_secs: u8,
-    pub outro_offset_secs: u8,
-    pub target_track: Option<Item>,
-}
-
-impl Default for CustomMixRule {
-    fn default() -> Self {
-        Self {
-            auto_mode: true,
-            mode: TransitionMode::Smooth,
-            duration_secs: 6,
-            cue_in_secs: 0,
-            outro_offset_secs: 0,
-            target_track: None,
-        }
-    }
-}
-
-pub struct ActiveMix {
-    pub target: Item,
-    pub started_at: Instant,
-    pub total_ms: u64,
-    pub mode: TransitionMode,
-    pub cue_in_ms: u64,
-    pub swapped: bool,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -265,19 +197,6 @@ pub struct Saved {
     pub sound_filter: f32,
     pub sound_lofi: bool,
     pub sound_8d: bool,
-    pub crossfade_secs: u8,
-    #[serde(default)]
-    pub transition_mode: TransitionMode,
-    #[serde(default = "default_true")]
-    pub auto_mix_enabled: bool,
-    #[serde(default = "default_true")]
-    pub auto_mix_smart: bool,
-    #[serde(default)]
-    pub mix_cue_in_secs: u8,
-    #[serde(default)]
-    pub mix_outro_offset_secs: u8,
-    #[serde(default)]
-    pub mix_rules: BTreeMap<String, CustomMixRule>,
     pub lyric_style: LyricStyle,
     pub accent_theme: AccentTheme,
     pub quiz_best_score: u32,
@@ -412,13 +331,6 @@ impl Default for Saved {
             sound_filter: 1.0,
             sound_lofi: false,
             sound_8d: false,
-            crossfade_secs: 6,
-            transition_mode: TransitionMode::Smooth,
-            auto_mix_enabled: true,
-            auto_mix_smart: true,
-            mix_cue_in_secs: 0,
-            mix_outro_offset_secs: 0,
-            mix_rules: BTreeMap::new(),
             lyric_style: LyricStyle::Stacked,
             accent_theme: AccentTheme::Pearl,
             quiz_best_score: 0,
@@ -604,17 +516,6 @@ pub enum Action {
     EqPreset(EqPreset),
     SetCustomEqBand(usize, f32),
     ResetCustomEq,
-    SetMixMode(TransitionMode),
-    SetAutoMixEnabled(bool),
-    SetAutoMixSmart(bool),
-    SetMixCueIn(u8),
-    SetMixOutroOffset(u8),
-    SetMixSearchQuery(String),
-    SaveMixRule(String, CustomMixRule),
-    RemoveMixRule(String),
-    MixSelectTarget(Option<Item>),
-    MixStart(Item),
-    MixCancel,
     BassBoost(bool),
     SpatialAudio(bool),
     SetSoundStyle(SoundStyle),
@@ -633,6 +534,8 @@ pub enum Action {
     SetSettingsCategory(SettingsCategory),
     ExportBackup,
     ImportBackup,
+    ExportPlaylistM3u8,
+    ExportPlaylistCsv,
     ImportM3u,
     StartQuiz,
     AnswerQuiz(usize),
@@ -698,7 +601,7 @@ enum Event {
     ListenCreated(Result<(String, String, String, RoomState, String, Option<String>), String>),
     ListenJoined(Result<(String, String, RoomState), String>),
     ListenSynced(Result<RoomState, String>),
-    MixSearchDone(u64, Vec<Item>),
+    PlaylistSynced(Result<(String, &'static str, Vec<Item>), String>),
 }
 
 #[cfg(feature = "capture")]
@@ -819,13 +722,6 @@ pub struct App {
     pub quiz: QuizState,
     pub listen: ListenSession,
     last_listen_poll: Instant,
-    faded_track: Option<String>,
-    pub mix_target: Option<Item>,
-    pub mix_active: Option<ActiveMix>,
-    pub mix_search_query: String,
-    pub mix_search_results: Vec<Item>,
-    pub mix_search_busy: bool,
-    mix_search_epoch: u64,
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
@@ -1023,13 +919,6 @@ impl App {
             quiz: QuizState::default(),
             listen: ListenSession::new(relay_url, listen_name),
             last_listen_poll: Instant::now(),
-            faded_track: None,
-            mix_target: None,
-            mix_active: None,
-            mix_search_query: String::new(),
-            mix_search_results: Vec::new(),
-            mix_search_busy: false,
-            mix_search_epoch: 0,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
@@ -1949,12 +1838,18 @@ impl App {
                     self.updating = false;
                     self.update_status = format!("The update did not install: {reason}");
                 }
-                Event::MixSearchDone(epoch, hits) => {
-                    if epoch == self.mix_search_epoch {
-                        self.mix_search_busy = false;
-                        self.mix_search_results = hits;
+                Event::PlaylistSynced(res) => match res {
+                    Ok((title, src, items)) => {
+                        if items.is_empty() {
+                            self.import_status = format!("No matching songs found in \"{title}\" ({src}).");
+                        } else {
+                            let count = items.len();
+                            let _ = playback.play(items, 0);
+                            self.import_status = format!("Synced {count} songs from \"{title}\" ({src}).");
+                        }
                     }
-                }
+                    Err(err) => self.import_status = err,
+                },
                 Event::ListenCreated(res) => {
                     self.listen.busy = false;
                     match res {
@@ -2564,10 +2459,7 @@ impl App {
                 self.saved.sound_8d = enabled;
                 playback.player.set_orbit_8d(enabled);
             }
-            Action::SetCrossfadeSecs(secs) => {
-                self.saved.crossfade_secs = secs.clamp(2, 12);
-                self.saved.auto_mix_smart = false;
-            }
+            Action::SetCrossfadeSecs(_) => {}
             Action::SetCustomEqBand(idx, db) => {
                 if let Some(slot) = self.saved.custom_eq_gains.get_mut(idx) {
                     *slot = db.clamp(-9.0, 9.0);
@@ -2581,102 +2473,6 @@ impl App {
                 self.saved.eq_preset = EqPreset::Flat;
                 playback.player.set_custom_bands([0.0; 7]);
                 playback.player.set_eq_preset(EqPreset::Flat);
-            }
-            Action::SetMixMode(mode) => {
-                self.saved.transition_mode = mode;
-                self.saved.crossfade_secs = mode.default_secs();
-                self.saved.auto_mix_smart = false;
-            }
-            Action::SetAutoMixEnabled(enabled) => {
-                self.saved.auto_mix_enabled = enabled;
-                if !enabled {
-                    self.faded_track = None;
-                }
-            }
-            Action::SetAutoMixSmart(enabled) => {
-                self.saved.auto_mix_smart = enabled;
-            }
-            Action::SetMixCueIn(secs) => {
-                self.saved.mix_cue_in_secs = secs.min(45);
-            }
-            Action::SetMixOutroOffset(secs) => {
-                self.saved.mix_outro_offset_secs = secs.min(20);
-            }
-            Action::SetMixSearchQuery(q) => {
-                self.mix_search_query = q.clone();
-                self.mix_search_epoch = self.mix_search_epoch.wrapping_add(1);
-                let trimmed = q.trim().to_owned();
-                if trimmed.len() < 2 {
-                    self.mix_search_results.clear();
-                    self.mix_search_busy = false;
-                } else {
-                    let epoch = self.mix_search_epoch;
-                    self.mix_search_busy = true;
-                    self.background(move |yt| {
-                        let hits = yt
-                            .search(&trimmed)
-                            .map(|p| {
-                                p.sections
-                                    .into_iter()
-                                    .flat_map(|s| s.items)
-                                    .filter(|it| it.is_song())
-                                    .take(16)
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default();
-                        Some(Event::MixSearchDone(epoch, hits))
-                    });
-                }
-            }
-            Action::SaveMixRule(video_id, mut rule) => {
-                if !video_id.is_empty() {
-                    rule.duration_secs = rule.duration_secs.clamp(2, 12);
-                    rule.cue_in_secs = rule.cue_in_secs.min(45);
-                    rule.outro_offset_secs = rule.outro_offset_secs.min(20);
-                    self.saved.mix_rules.insert(video_id, rule);
-                    self.faded_track = None;
-                }
-            }
-            Action::RemoveMixRule(video_id) => {
-                self.saved.mix_rules.remove(&video_id);
-                self.faded_track = None;
-            }
-            Action::MixSelectTarget(item) => {
-                self.mix_target = item;
-            }
-            Action::MixStart(target) => {
-                let (mode, dur_secs, cue_in_secs) = if let Some(cur) = self.now_playing() {
-                    let rule = self.saved.mix_rules.get(&cur.video_id);
-                    let plan = playback::plan_smart_mix(
-                        cur,
-                        &target,
-                        self.saved.auto_mix_smart,
-                        self.saved.transition_mode,
-                        self.saved.crossfade_secs,
-                        self.saved.mix_cue_in_secs,
-                        self.saved.mix_outro_offset_secs,
-                        rule,
-                    );
-                    (plan.mode, plan.duration_secs, plan.cue_in_secs)
-                } else {
-                    (self.saved.transition_mode, self.saved.crossfade_secs.clamp(2, 12), self.saved.mix_cue_in_secs.min(45))
-                };
-                let total_ms = dur_secs as u64 * 1000;
-                self.mix_target = Some(target.clone());
-                self.mix_active = Some(ActiveMix {
-                    target,
-                    started_at: Instant::now(),
-                    total_ms,
-                    mode,
-                    cue_in_ms: cue_in_secs as u64 * 1000,
-                    swapped: false,
-                });
-                playback.player.fade_out(Duration::from_millis((total_ms / 2).max(600)));
-            }
-            Action::MixCancel => {
-                self.mix_active = None;
-                playback.player.restore_level();
-                playback.player.set_filter(self.saved.sound_filter);
             }
             Action::SetLyricStyle(style) => self.saved.lyric_style = style,
             Action::ToggleFullscreenLyrics(open) => {
@@ -2708,7 +2504,7 @@ impl App {
                     sound_filter: self.saved.sound_filter,
                     sound_lofi: self.saved.sound_lofi,
                     sound_8d: self.saved.sound_8d,
-                    crossfade_secs: self.saved.crossfade_secs,
+                    crossfade_secs: 0,
                     accent_theme: self.saved.accent_theme,
                     quiz_best_score: self.saved.quiz_best_score,
                     quiz_total_points: self.saved.quiz_total_points,
@@ -2739,7 +2535,6 @@ impl App {
                         self.saved.sound_filter = data.sound_filter.clamp(0.0, 1.0);
                         self.saved.sound_lofi = data.sound_lofi;
                         self.saved.sound_8d = data.sound_8d;
-                        self.saved.crossfade_secs = data.crossfade_secs.min(12);
                         self.saved.accent_theme = data.accent_theme;
                         self.saved.quiz_best_score = data.quiz_best_score.max(self.saved.quiz_best_score);
                         self.saved.quiz_total_points = data.quiz_total_points.max(self.saved.quiz_total_points);
@@ -2753,9 +2548,73 @@ impl App {
                     Err(err) => self.backup_status = err,
                 }
             }
+            Action::ExportPlaylistM3u8 | Action::ExportPlaylistCsv => {
+                let is_csv = matches!(action, Action::ExportPlaylistCsv);
+                let ext = if is_csv { "csv" } else { "m3u8" };
+                let mut pool: Vec<Item> = Vec::new();
+                if let Some(Load::Ready(page)) = self.history.get(self.at).and_then(|r| if matches!(r, Route::Browse(_)) { self.pages.get(r) } else { None }) {
+                    for sec in &page.sections {
+                        pool.extend(sec.items.iter().cloned());
+                    }
+                }
+                if pool.is_empty() {
+                    pool.extend(self.saved.liked.iter().cloned());
+                    pool.extend(self.saved.queue.iter().cloned());
+                    pool.extend(self.saved.recent.iter().cloned());
+                }
+                let content = if is_csv { features::export_csv(&pool) } else { features::export_m3u8(&pool) };
+                let count = content.lines().filter(|l| l.starts_with("https://") || l.contains("https://")).count();
+                let target = features::default_export_path(ext);
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(&target, content) {
+                    Ok(()) => self.import_status = format!("Exported {count} tracks to {}", target.display()),
+                    Err(e) => self.import_status = format!("Export failed: {e}"),
+                }
+            }
             Action::ImportM3u => {
-                let path = self.import_path.trim();
-                match std::fs::read_to_string(path) {
+                let path = self.import_path.trim().to_owned();
+                if path.starts_with("https://") || path.starts_with("http://") {
+                    self.import_status = "Syncing playlist link...".to_owned();
+                    self.background(move |yt| {
+                        let out = features::fetch_playlist_link(&yt.agent, &path).and_then(|(kind, remote)| match kind {
+                            features::PlaylistLinkKind::YouTube(list_id) => {
+                                let bid = if list_id.starts_with("VL") { list_id } else { format!("VL{list_id}") };
+                                let page = yt.browse(&bid, &|_| {})?;
+                                let title = page
+                                    .header
+                                    .as_ref()
+                                    .map(|h| h.title.trim())
+                                    .filter(|t| !t.is_empty())
+                                    .unwrap_or("YouTube Playlist")
+                                    .to_owned();
+                                let songs = page.songs();
+                                Ok((title, "YouTube", songs))
+                            }
+                            _ => {
+                                let pl = remote.ok_or_else(|| "Empty playlist link response.".to_owned())?;
+                                let mut found = Vec::new();
+                                let mut seen = HashSet::new();
+                                for q in pl.queries.into_iter().take(35) {
+                                    if let Ok(page) = yt.search(&q)
+                                        && let Some(hit) = page
+                                            .sections
+                                            .into_iter()
+                                            .flat_map(|s| s.items)
+                                            .find(|it| it.is_song() && !it.video_id.is_empty())
+                                        && seen.insert(hit.video_id.clone())
+                                    {
+                                        found.push(hit);
+                                    }
+                                }
+                                Ok((pl.title, pl.source_label, found))
+                            }
+                        });
+                        Some(Event::PlaylistSynced(out))
+                    });
+                } else {
+                    match std::fs::read_to_string(&path) {
                     Ok(raw) => {
                         let queries = features::parse_m3u(&raw);
                         if queries.is_empty() {
@@ -2775,6 +2634,7 @@ impl App {
                         }
                     }
                     Err(err) => self.import_status = format!("Could not read playlist: {err}"),
+                }
                 }
             }
             Action::StartQuiz => {
@@ -3984,92 +3844,6 @@ impl eframe::App for App {
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
         }
-        if let Some(mut active) = self.mix_active.take() {
-            let elapsed = active.started_at.elapsed().as_millis() as u64;
-            let half = (active.total_ms / 2).max(400);
-            let frac = (elapsed as f32 / active.total_ms.max(1) as f32).clamp(0.0, 1.0);
-            let sweep = match active.mode {
-                TransitionMode::LoFi => (1.0 - 0.72 * (frac * std::f32::consts::PI).sin()).min(self.saved.sound_filter),
-                TransitionMode::Club => (1.0 - 0.35 * (frac * std::f32::consts::PI).sin()).min(self.saved.sound_filter),
-                _ => self.saved.sound_filter,
-            };
-            playback.player.set_filter(sweep);
-            if elapsed >= half && !active.swapped {
-                active.swapped = true;
-                let existing = self.saved.queue.iter().position(|it| it.video_id == active.target.video_id);
-                if let Some(idx) = existing {
-                    playback.jump(idx);
-                } else {
-                    let _ = playback.play(vec![active.target.clone()], 0);
-                }
-                if active.cue_in_ms > 0 {
-                    playback.player.seek(active.cue_in_ms);
-                }
-                playback.player.restore_level();
-            }
-            if elapsed < active.total_ms {
-                self.mix_active = Some(active);
-                ctx.request_repaint_after(Duration::from_millis(50));
-            } else {
-                playback.player.set_filter(self.saved.sound_filter);
-            }
-        } else if self.saved.auto_mix_enabled && self.playing() && self.saved.repeat != Repeat::One {
-            let dur = self.player.duration_ms();
-            let pos = self.player.position_ms();
-            if let Some(cur) = self.saved.current.and_then(|i| self.saved.queue.get(i)).cloned() {
-                let rule = self.saved.mix_rules.get(&cur.video_id).cloned();
-                let next_target = rule
-                    .as_ref()
-                    .and_then(|r| r.target_track.clone())
-                    .filter(|t| t.is_song() && t.video_id != cur.video_id)
-                    .or_else(|| self.mix_target.clone().filter(|t| t.is_song() && t.video_id != cur.video_id))
-                    .or_else(|| {
-                        let next_i = self.saved.current.map_or(0, |i| i + 1);
-                        self.saved.queue.get(next_i).cloned().or_else(|| {
-                            (self.saved.repeat == Repeat::All && self.saved.queue.len() > 1)
-                                .then(|| self.saved.queue.first().cloned())
-                                .flatten()
-                        })
-                    })
-                    .filter(|t| t.is_song() && t.video_id != cur.video_id);
-                if let Some(target) = next_target {
-                    let plan = playback::plan_smart_mix(
-                        &cur,
-                        &target,
-                        self.saved.auto_mix_smart,
-                        self.saved.transition_mode,
-                        self.saved.crossfade_secs,
-                        self.saved.mix_cue_in_secs,
-                        self.saved.mix_outro_offset_secs,
-                        rule.as_ref(),
-                    );
-                    let lead_ms = ((plan.duration_secs as u64 + plan.outro_offset_secs as u64).clamp(2, 28) * 1000)
-                        .min(dur / 4);
-                    if dur > 20_000 && pos >= 5_000 && dur.saturating_sub(pos) <= lead_ms {
-                        if self.faded_track.as_deref() != Some(cur.video_id.as_str()) {
-                            self.faded_track = Some(cur.video_id.clone());
-                            let total_ms = plan.duration_secs as u64 * 1000;
-                            self.mix_active = Some(ActiveMix {
-                                target,
-                                started_at: Instant::now(),
-                                total_ms,
-                                mode: plan.mode,
-                                cue_in_ms: plan.cue_in_secs as u64 * 1000,
-                                swapped: false,
-                            });
-                            self.mix_target = None;
-                            playback.player.fade_out(Duration::from_millis((total_ms / 2).max(600)));
-                            ctx.request_repaint_after(Duration::from_millis(50));
-                        }
-                    } else if self.faded_track.is_some() && dur.saturating_sub(pos) > lead_ms + 2500 {
-                        playback.player.restore_level();
-                        self.faded_track = None;
-                    }
-                }
-            }
-        } else if self.faded_track.take().is_some() {
-            playback.player.restore_level();
-        }
         if !self.listen.is_host()
             && let Some(seek_to) = self.listen.pending_seek_ms
             && self.player.duration_ms() > 0
@@ -4427,13 +4201,6 @@ impl App {
             quiz: QuizState::default(),
             listen: ListenSession::new(DEFAULT_RELAY_URL.to_owned(), "Test".to_owned()),
             last_listen_poll: Instant::now(),
-            faded_track: None,
-            mix_target: None,
-            mix_active: None,
-            mix_search_query: String::new(),
-            mix_search_results: Vec::new(),
-            mix_search_busy: false,
-            mix_search_epoch: 0,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: Vec::new(),

@@ -5,7 +5,6 @@ import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.TrackItem
-import com.dropfast.android.model.TransitionMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -21,8 +20,6 @@ data class BackupData(
     val soundFilter: Float = 1.0f,
     val soundLofi: Boolean = false,
     val sound8d: Boolean = false,
-    val automixSecs: Int = 6,
-    val transitionMode: TransitionMode = TransitionMode.SMOOTH,
     val eqPreset: EqPreset = EqPreset.AUTO,
     val customBandsDb: List<Float> = listOf(0.8f, 0.4f, -0.6f, 0.2f, 0.7f, 0.5f, 0.8f),
     val accentTheme: AccentTheme = AccentTheme.PEARL,
@@ -49,8 +46,6 @@ fun exportBackupJson(lib: PersistedLibrary): String {
         soundFilter = lib.soundFilter,
         soundLofi = lib.soundLofi,
         sound8d = lib.sound8d,
-        automixSecs = lib.automixSecs,
-        transitionMode = lib.transitionMode,
         eqPreset = lib.eqPreset,
         customBandsDb = lib.customBandsDb,
         accentTheme = lib.accentTheme,
@@ -66,16 +61,98 @@ fun importBackupJson(raw: String): Result<BackupData> = runCatching {
     backupJson.decodeFromString(BackupData.serializer(), raw)
 }
 
+fun csvCell(raw: String): String {
+    val clean = raw.replace("\r", " ").replace("\n", " ").trim()
+    return if (clean.contains(',') || clean.contains('"')) "\"${clean.replace("\"", "\"\"")}\"" else clean
+}
+
+fun exportM3u8(tracks: List<TrackItem>): String {
+    val unique = tracks.filter { it.isSong }.distinctBy { it.videoId }
+    return buildString {
+        appendLine("#EXTM3U")
+        for (t in unique) {
+            val sec = (t.parsedDurationMs() / 1000L).coerceAtLeast(0L)
+            val label = if (t.displayArtist.isNotBlank()) "${t.displayArtist} - ${t.title}" else t.title
+            appendLine("#EXTINF:$sec,${label.replace("\r", " ").replace("\n", " ").trim()}")
+            appendLine("https://music.youtube.com/watch?v=${t.videoId}")
+        }
+    }
+}
+
+fun exportCsv(tracks: List<TrackItem>): String {
+    val unique = tracks.filter { it.isSong }.distinctBy { it.videoId }
+    return buildString {
+        appendLine("Title,Artist,Duration,URL")
+        for (t in unique) {
+            val url = "https://music.youtube.com/watch?v=${t.videoId}"
+            appendLine("${csvCell(t.title)},${csvCell(t.displayArtist)},${csvCell(t.duration)},${csvCell(url)}")
+        }
+    }
+}
+
+private fun parseCsvFields(line: String): List<String> {
+    val out = mutableListOf<String>()
+    val cur = StringBuilder()
+    var inQuotes = false
+    var i = 0
+    while (i < line.length) {
+        val ch = line[i]
+        when {
+            ch == '"' && inQuotes && i + 1 < line.length && line[i + 1] == '"' -> {
+                cur.append('"')
+                i += 1
+            }
+            ch == '"' -> inQuotes = !inQuotes
+            ch == ',' && !inQuotes -> {
+                out.add(cur.toString().trim())
+                cur.clear()
+            }
+            else -> cur.append(ch)
+        }
+        i += 1
+    }
+    out.add(cur.toString().trim())
+    return out
+}
+
 fun parseM3u(content: String): List<String> {
     val queries = mutableListOf<String>()
-    for (line in content.lineSequence()) {
+    val lines = content.lineSequence().toList()
+    var titleCol = -1
+    var artistCol = -1
+    var csvHeaderSeen = false
+    for (line in lines) {
         val trimmed = line.trim()
+        if (trimmed.isEmpty()) continue
         if (trimmed.startsWith("#EXTINF:")) {
             val title = trimmed.substringAfter(',', "").trim()
             if (title.length >= 2 && queries.none { it.equals(title, ignoreCase = true) }) {
                 queries.add(title)
             }
-        } else if (trimmed.isNotEmpty() && !trimmed.startsWith('#') && !trimmed.contains("://")) {
+        } else if (!trimmed.startsWith('#') && !trimmed.contains("://") && trimmed.contains(',')) {
+            val cols = parseCsvFields(trimmed)
+            if (!csvHeaderSeen) {
+                val low = cols.map { it.lowercase() }
+                val tIdx = low.indexOfFirst { it == "title" || it == "track name" || it == "track" || it == "song" }
+                val aIdx = low.indexOfFirst { it == "artist" || it == "artist name(s)" || it == "artist name" || it == "artists" }
+                if (tIdx >= 0) {
+                    titleCol = tIdx
+                    artistCol = aIdx
+                    csvHeaderSeen = true
+                    continue
+                }
+            }
+            val q = if (csvHeaderSeen && titleCol in cols.indices) {
+                val t = cols[titleCol]
+                val a = if (artistCol in cols.indices) cols[artistCol] else ""
+                if (a.isNotBlank()) "$a - $t" else t
+            } else {
+                cols.take(2).filter { it.isNotBlank() }.joinToString(" - ")
+            }.trim()
+            if (q.length >= 2 && queries.none { it.equals(q, ignoreCase = true) }) {
+                queries.add(q)
+            }
+        } else if (!trimmed.startsWith('#') && !trimmed.contains("://")) {
             val stem = trimmed
                 .substringAfterLast('/')
                 .substringAfterLast('\\')
@@ -86,6 +163,7 @@ fun parseM3u(content: String): List<String> {
                 queries.add(stem)
             }
         }
+        if (queries.size >= 60) break
     }
-    return queries.take(40)
+    return queries.take(60)
 }

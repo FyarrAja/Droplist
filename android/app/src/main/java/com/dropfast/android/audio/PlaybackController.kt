@@ -12,20 +12,13 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.dropfast.android.data.DropfastStore
 import com.dropfast.android.data.InnerTubeClient
-import com.dropfast.android.data.MixPlan
-import com.dropfast.android.data.planSmartMix
 import com.dropfast.android.data.smartShuffleUpcoming
-import com.dropfast.android.model.CustomMixRule
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricsData
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.StreamInfo
 import com.dropfast.android.model.TrackItem
-import com.dropfast.android.model.TransitionMode
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,17 +29,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-data class MixUiState(
-    val active: Boolean = false,
-    val preparing: Boolean = false,
-    val target: TrackItem? = null,
-    val stagedTarget: TrackItem? = null,
-    val blend: Float = 0f,
-    val plan: MixPlan? = null,
-    val isAuto: Boolean = false,
-    val error: String? = null
-)
 
 data class PlaybackUiState(
     val queue: List<TrackItem> = emptyList(),
@@ -76,9 +58,6 @@ class PlaybackController(
     private var lyricsJob: Job? = null
     private var radioJob: Job? = null
     private var sleepJob: Job? = null
-    private var mixJob: Job? = null
-    private var mixTargetStream: StreamInfo? = null
-    private var autoMixedFromId: String = ""
     private var lastStream: StreamInfo? = null
     private var triedFallbackForId: String = ""
     private var retriedCurrentId: String = ""
@@ -97,9 +76,6 @@ class PlaybackController(
         )
     )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
-
-    private val _mixState = MutableStateFlow(MixUiState())
-    val mixState: StateFlow<MixUiState> = _mixState.asStateFlow()
 
     init {
         connectService()
@@ -167,7 +143,6 @@ class PlaybackController(
                     val pos = mc!!.currentPosition.coerceAtLeast(0L)
                     val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.value = _state.value.copy(positionMs = pos, durationMs = dur, isPlaying = true)
-                    maybeTriggerAutoMix(pos, dur)
                     tick += 1
                     if (tick % 12 == 0 && kotlin.math.abs(pos - lastSavedPosMs) > 2000L) {
                         lastSavedPosMs = pos
@@ -562,212 +537,6 @@ class PlaybackController(
         DropfastPlaybackService.instance?.applyAudioEffects()
     }
 
-    fun setTransitionMode(mode: TransitionMode) {
-        store.setTransitionMode(mode)
-    }
-
-    fun setAutomixSecs(secs: Int) {
-        store.setAutomixSecs(secs)
-    }
-
-    fun setAutoMixEnabled(enabled: Boolean) {
-        store.setAutoMixEnabled(enabled)
-        if (!enabled) autoMixedFromId = ""
-    }
-
-    fun setAutoMixSmart(enabled: Boolean) {
-        store.setAutoMixSmart(enabled)
-    }
-
-    fun setDefaultMixTiming(cueInSecs: Int, outroOffsetSecs: Int) {
-        store.setDefaultMixTiming(cueInSecs, outroOffsetSecs)
-    }
-
-    fun stageMixTarget(target: TrackItem?) {
-        val cur = _mixState.value
-        _mixState.value = cur.copy(stagedTarget = target?.takeIf { it.isSong && it.videoId != _state.value.currentTrack?.videoId })
-    }
-
-    fun saveCustomMixRule(videoId: String, rule: CustomMixRule) {
-        store.saveCustomMixRule(videoId, rule)
-        if (_state.value.currentTrack?.videoId == videoId) {
-            autoMixedFromId = ""
-        }
-    }
-
-    fun removeCustomMixRule(videoId: String) {
-        store.removeCustomMixRule(videoId)
-        if (_state.value.currentTrack?.videoId == videoId) {
-            autoMixedFromId = ""
-        }
-    }
-
-    private fun resolveAutoMixTarget(curState: PlaybackUiState, curTrack: TrackItem): TrackItem? {
-        val pinned = store.state.value.customMixRules[curTrack.videoId]?.targetTrack
-        if (pinned != null && pinned.isSong && pinned.videoId != curTrack.videoId) return pinned
-        val staged = _mixState.value.stagedTarget
-        if (staged != null && staged.isSong && staged.videoId != curTrack.videoId) return staged
-        val nextIdx = curState.currentIndex + 1
-        val next = curState.queue.getOrNull(nextIdx)
-            ?: if (curState.repeat == RepeatMode.ALL && curState.queue.size > 1) curState.queue.firstOrNull() else null
-        return next?.takeIf { it.isSong && it.videoId != curTrack.videoId }
-    }
-
-    private fun maybeTriggerAutoMix(posMs: Long, durMs: Long) {
-        val lib = store.state.value
-        if (!lib.autoMixEnabled) return
-        val curState = _state.value
-        if (curState.repeat == RepeatMode.ONE) return
-        val curTrack = curState.currentTrack ?: return
-        if (durMs < 20_000L || posMs < 5_000L) {
-            if (autoMixedFromId == curTrack.videoId && posMs < 5_000L) autoMixedFromId = ""
-            return
-        }
-        val curMix = _mixState.value
-        if (curMix.active || curMix.preparing) return
-        val target = resolveAutoMixTarget(curState, curTrack) ?: return
-        val plan = planSmartMix(curTrack, target, lib)
-        val leadMs = ((plan.durationSecs + plan.outroOffsetSecs).coerceIn(2, 28) * 1000L)
-            .coerceAtMost(durMs / 4L)
-        if (durMs - posMs > leadMs + 2500L && autoMixedFromId == curTrack.videoId) {
-            autoMixedFromId = ""
-            return
-        }
-        if (autoMixedFromId == curTrack.videoId) return
-        if (durMs - posMs <= leadMs) {
-            autoMixedFromId = curTrack.videoId
-            startMix(target, explicitPlan = plan, isAuto = true)
-        }
-    }
-
-    private fun applyEqualPowerBlend(blend: Float, mode: TransitionMode) {
-        val b = blend.coerceIn(0f, 1f)
-        val normGain = if (store.state.value.normalizeVolume) (lastStream?.loudnessGain ?: 1f).coerceIn(0.78f, 1f) else 1f
-        val volA = cos(b * PI * 0.5).toFloat() * normGain
-        val volB = sin(b * PI * 0.5).toFloat()
-        val filterOpen = when (mode) {
-            TransitionMode.LOFI -> 1f - 0.72f * sin(b * PI).toFloat()
-            TransitionMode.CLUB -> 1f - 0.35f * sin(b * PI).toFloat()
-            else -> 1f
-        }
-        DropfastPlaybackService.instance?.setMixVolumes(volA, volB, filterOpen)
-    }
-
-    private fun completeMixToTarget(target: TrackItem, stream: StreamInfo) {
-        val svc = DropfastPlaybackService.instance
-        val resumePos = svc?.getDeckBPositionMs() ?: 0L
-        val cur = _state.value
-        val existingIdx = cur.queue.indexOfFirst { it.videoId == target.videoId }
-        val (nextQ, nextIdx) = if (existingIdx >= 0) {
-            cur.queue to existingIdx
-        } else {
-            val list = cur.queue.toMutableList()
-            val insertAt = (cur.currentIndex + 1).coerceIn(0, list.size)
-            list.add(insertAt, target)
-            list to insertAt
-        }
-        lastStream = stream
-        autoMixedFromId = ""
-        _state.value = cur.copy(
-            queue = nextQ,
-            currentIndex = nextIdx,
-            durationMs = stream.durationMs.takeIf { it > 0L } ?: target.parsedDurationMs(),
-            positionMs = resumePos,
-            error = null
-        )
-        playDirectUrl(target, stream.url, stream.loudnessGain, resumePos)
-        svc?.stopDeckB()
-        fetchLyrics(target)
-        store.pushHistory(target)
-        store.saveQueue(nextQ, nextIdx, resumePos)
-        prefetchUpcoming()
-        mixTargetStream = null
-        _mixState.value = MixUiState()
-    }
-
-    fun startMix(target: TrackItem, explicitPlan: MixPlan? = null, isAuto: Boolean = false) {
-        if (!target.isSong) return
-        val curTrack = _state.value.currentTrack
-        if (curTrack == null || curTrack.videoId == target.videoId) {
-            playSingleWithRadio(target)
-            return
-        }
-        mixJob?.cancel()
-        val plan = explicitPlan ?: planSmartMix(curTrack, target, store.state.value)
-        val durSecs = plan.durationSecs.coerceIn(2, 12)
-        val startPosMs = (plan.cueInSecs.coerceIn(0, 45) * 1000L)
-        val prevStaged = if (isAuto) null else _mixState.value.stagedTarget
-        _mixState.value = MixUiState(
-            active = false,
-            preparing = true,
-            target = target,
-            stagedTarget = prevStaged,
-            blend = 0f,
-            plan = plan,
-            isAuto = isAuto
-        )
-        mixJob = scope.launch {
-            api.resolveStream(target.videoId).onSuccess { stream ->
-                mixTargetStream = stream
-                val svc = DropfastPlaybackService.instance
-                if (svc == null) {
-                    _mixState.value = MixUiState(stagedTarget = prevStaged, error = "Service audio belum siap")
-                    return@onSuccess
-                }
-                val safeCue = if (stream.durationMs > 0L) startPosMs.coerceAtMost(stream.durationMs / 3L) else startPosMs
-                svc.startDeckB(stream.url, initialVol = 0f, startPosMs = safeCue)
-                _mixState.value = MixUiState(
-                    active = true,
-                    preparing = false,
-                    target = target,
-                    stagedTarget = prevStaged,
-                    blend = 0f,
-                    plan = plan,
-                    isAuto = isAuto
-                )
-                val totalMs = durSecs * 1000L
-                val stepMs = 60L
-                var elapsed = 0L
-                while (elapsed < totalMs) {
-                    delay(stepMs)
-                    elapsed += stepMs
-                    val b = (elapsed.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
-                    applyEqualPowerBlend(b, plan.mode)
-                    _mixState.value = _mixState.value.copy(blend = b)
-                }
-                completeMixToTarget(target, stream)
-            }.onFailure { err ->
-                _mixState.value = MixUiState(stagedTarget = prevStaged, error = err.message ?: "Gagal memuat lagu B")
-            }
-        }
-    }
-
-    fun setMixBlend(blend: Float) {
-        val b = blend.coerceIn(0f, 1f)
-        val curMix = _mixState.value
-        val target = curMix.target ?: return
-        val stream = mixTargetStream
-        if (!curMix.active || stream == null) return
-        mixJob?.cancel()
-        val mode = curMix.plan?.mode ?: store.state.value.transitionMode
-        applyEqualPowerBlend(b, mode)
-        _mixState.value = curMix.copy(blend = b)
-        if (b >= 0.98f) {
-            completeMixToTarget(target, stream)
-        }
-    }
-
-    fun cancelMix() {
-        mixJob?.cancel()
-        mixTargetStream = null
-        val staged = _mixState.value.stagedTarget
-        val normGain = if (store.state.value.normalizeVolume) (lastStream?.loudnessGain ?: 1f).coerceIn(0.78f, 1f) else 1f
-        val svc = DropfastPlaybackService.instance
-        svc?.stopDeckB()
-        svc?.setMixVolumes(normGain, 0f, 1f)
-        _mixState.value = MixUiState(stagedTarget = staged)
-    }
-
     fun setPlaying(shouldPlay: Boolean) {
         val mc = mediaController ?: return
         if (shouldPlay && !mc.isPlaying) {
@@ -903,8 +672,6 @@ class PlaybackController(
         lyricsJob?.cancel()
         radioJob?.cancel()
         sleepJob?.cancel()
-        mixJob?.cancel()
-        DropfastPlaybackService.instance?.stopDeckB()
         mediaController?.release()
         mediaController = null
     }

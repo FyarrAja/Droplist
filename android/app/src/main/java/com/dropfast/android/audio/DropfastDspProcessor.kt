@@ -156,9 +156,6 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     private var desiredBypass: Boolean = false
 
     @Volatile
-    private var desiredTransitionFilter: Float = 1f
-
-    @Volatile
     private var dirty: Boolean = true
 
     private class Comb(size: Int) {
@@ -266,11 +263,6 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         dirty = true
     }
 
-    fun setTransitionFilter(open: Float) {
-        desiredTransitionFilter = open.coerceIn(0f, 1f)
-        dirty = true
-    }
-
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
         if (enc != C.ENCODING_PCM_16BIT && enc != C.ENCODING_PCM_FLOAT) {
@@ -350,7 +342,7 @@ class DropfastDspProcessor : BaseAudioProcessor() {
 
         subsonic = Biquad.highPass(sr, if (speaker) SPEAKER_HPF_HZ else HEADPHONE_HPF_HZ, q = 0.68)
         sideHp = Biquad.highPass(sr, SPATIAL_MONO_HZ)
-        val effOpen = minOf(desiredFilterOpen, desiredTransitionFilter)
+        val effOpen = desiredFilterOpen
         var cutoffHz = 900.0 * (20_000.0 / 900.0).pow(effOpen.toDouble())
         if (desiredLofi) cutoffHz = minOf(cutoffHz, 3200.0)
         lofiLp = Biquad.lowPass(sr, cutoffHz.coerceAtMost(sr * 0.44), q = 0.72)
@@ -386,7 +378,7 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         val spatial = desiredSpatial && ch == 2 && !isSpeakerOutput
         val adaptive = desiredAutoAdaptive
         val reverbWet = desiredReverb.toDouble()
-        val applyLp = desiredLofi || desiredFilterOpen < 0.99f || desiredTransitionFilter < 0.99f
+        val applyLp = desiredLofi || desiredFilterOpen < 0.99f
         val orbit = desiredOrbit8d && ch == 2
         val orbitStep = 2.0 * PI * 0.11 / sr
         val out = replaceOutputBuffer(remaining)

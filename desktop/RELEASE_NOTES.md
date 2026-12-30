@@ -1,3 +1,8 @@
-- Removed the 2-track simultaneous Mashup ("2 in 1") feature on Desktop and Android
-- Redesigned **Sound & EQ** into 3 clean tabs (`EQ`, `FX`, `Auto-Mix`): interactive 7-band curve + 3-band quick balance (`Bass`, `Vocal`, `Air`), quick toggles, and dedicated FX & Auto-Mix tabs
-- Listen Together: removed green HTTPS lock / online relay banners and added auto-UPPERCASE + auto-dash (`XXXX-XXXX`) formatting for room codes
+- Completely removed Auto-Mix / Deck B transitions on both Desktop and Android
+- Upgraded **Sound & EQ** into a sleek 2-tab Studio (`Equalizer` | `Effects`):
+  - Tall glowing interactive 7-band EQ curve (`-9` to `+9 dB`) with active-band readout, live `Sub / Bass`, `Vocal`, and `Air` zone indicators, and 3 one-finger quick tone shapers
+  - Clean 2×5 Sound Style cards with subtitles, precision sliders, FX pads, and one-tap `Reset FX`
+- Cross-Platform **Playlist Export & Link Sync**:
+  - Export playlists/collections or your library as universal **`.m3u8`** or **`.csv`** (Spotify / Apple Music / TuneMyMusic / Soundiiz / VLC)
+  - Paste any public **YouTube Music, Spotify, Deezer, Apple Music, or `.m3u8`/`.csv` link** to sync tracks directly into your queue (plus local `.m3u`/`.m3u8`/`.csv` file import)
+- Android: keeps background `JobScheduler` update notifications (`±15 min`) and cleaned-up Listen Together room codes (`XXXX-XXXX`)
