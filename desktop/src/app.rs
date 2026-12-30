@@ -244,8 +244,28 @@ fn deserialize_eq_gains<'de, D>(deserializer: D) -> Result<[f32; crate::player::
 where
     D: serde::Deserializer<'de>,
 {
-    let raw = <Vec<f32> as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(crate::player::migrate_eq_gains(&raw))
+    struct EqGainsVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for EqGainsVisitor {
+        type Value = [f32; crate::player::EQ_BANDS];
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a tuple or sequence of EQ gain values")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut raw = Vec::new();
+            while let Some(v) = seq.next_element::<f32>()? {
+                raw.push(v);
+            }
+            Ok(crate::player::migrate_eq_gains(&raw))
+        }
+    }
+
+    deserializer.deserialize_any(EqGainsVisitor)
 }
 
 pub enum Words {
@@ -4792,6 +4812,41 @@ mod tests {
         let storage = stored("(volume: 0.25)");
         let saved: Saved = eframe::get_value(&storage, eframe::APP_KEY).unwrap();
         assert!(!saved.beta_updates);
+    }
+
+    #[test]
+    fn saved_state_roundtrips_ron_tuples_and_migrates_legacy_eq_bands() {
+        let mut storage = MemoryStorage::default();
+        let mut original = Saved::default();
+        original.volume = 0.42;
+        original.eq_preset = EqPreset::Custom;
+        original.custom_eq_gains = [1.0, 2.0, -1.0, 0.0, 0.5, 1.5, 2.5, 1.0, 0.0, -0.5];
+        original.eq_low_shelf_db = 3.0;
+        original.saved_eq_presets.push(crate::player::SavedEqPreset {
+            name: "TWS".to_owned(),
+            gains: original.custom_eq_gains,
+            low_shelf_db: 3.0,
+            low_shelf_hz: 100.0,
+            high_shelf_db: -1.0,
+            high_shelf_hz: 8000.0,
+            preamp_trim_db: 0.5,
+        });
+        eframe::set_value(&mut storage, eframe::APP_KEY, &original);
+        let loaded: Saved = eframe::get_value(&storage, eframe::APP_KEY).expect("Saved RON roundtrip must succeed");
+        assert_eq!(loaded.volume, 0.42);
+        assert_eq!(loaded.custom_eq_gains, original.custom_eq_gains);
+        assert_eq!(loaded.saved_eq_presets.len(), 1);
+        assert_eq!(loaded.saved_eq_presets[0].name, "TWS");
+
+        let legacy7 = stored("(volume:0.35,custom_eq_gains:(2.0,1.0,-1.0,0.0,1.0,2.0,3.0))");
+        let loaded7: Saved = eframe::get_value(&legacy7, eframe::APP_KEY).expect("7-band RON tuple must migrate");
+        assert_eq!(loaded7.volume, 0.35);
+        assert!((loaded7.custom_eq_gains[0] - 2.0).abs() < 0.01 && (loaded7.custom_eq_gains[9] - 3.0).abs() < 0.01);
+
+        let seq_style = stored("(volume:0.55,custom_eq_gains:[1.0,2.0,3.0])");
+        let loaded_seq: Saved = eframe::get_value(&seq_style, eframe::APP_KEY).expect("RON seq must migrate");
+        assert_eq!(loaded_seq.volume, 0.55);
+        assert!((loaded_seq.custom_eq_gains[0] - 1.0).abs() < 0.01 && (loaded_seq.custom_eq_gains[9] - 3.0).abs() < 0.01);
     }
 
     #[test]

@@ -1,10 +1,5 @@
-- **Studio Fidelity Upgrade (Desktop & Android)**:
-  - Desktop: upgraded variable-speed resampling (`Slowed+`, `Sped Up`, `Nightcore`) from linear interpolation to **4-point Catmull-Rom cubic Hermite** for much cleaner highs with lower aliasing
-  - Android: added **±0.5 LSB TPDF dither** on 16-bit PCM output when DSP is active (bit-clean bypass stays untouched with zero dither)
-  - Added **live L/R peak meters** inside the Sound & EQ Studio header on both Desktop and Android
-- **Saved Custom EQ Presets (Up to 8 Slots)**:
-  - Save, apply, and delete named EQ profiles (10-band curve + Low/High Shelf gain & cutoff + Preamp Trim) across restarts and JSON backups on both Desktop and Android
-- **Precision Audio Controls**:
-  - Added **Output Preamp Trim** (`-6` to `+6 dB`) stacked with automatic curve-sampled true headroom
-  - Added **Stereo Balance L/R** (`-100%` to `+100%`, attenuation-only so it never clips)
-  - Added collapsible **10-Band Precision Sliders** (`31` to `16k Hz`) for exact `0.1 dB` fine-tuning without cluttering the default view
+- **Critical Desktop Persistence Hotfix (`app.ron`)**:
+  - Fixed `custom_eq_gains` deserialization bug introduced in `v1.1.12` where RON tuples `(...)` failed to parse via `Vec<f32>` (which expected `[...]`), causing Desktop to reset settings/history/liked songs to defaults on every restart and move the saved file to `unreadable-state-*.ron`
+  - Replaced with a format-agnostic `serde` sequence/tuple visitor that cleanly loads both RON tuples (legacy 5/7-band and 10-band) and JSON/RON lists
+  - Added full `eframe::set_value` -> `eframe::get_value` RON round-trip regression tests
+- Android: unchanged from `v1.1.13` (not affected by the Desktop RON bug)
