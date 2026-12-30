@@ -1,5 +1,6 @@
 package com.dropfast.android.data
 
+import com.dropfast.android.model.TrackItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -26,7 +27,39 @@ data class RoomTrack(
     val thumb: String = "",
     val durationMs: Long = 0L,
     val requestedBy: String = ""
-)
+) {
+    fun toTrackItem(): TrackItem {
+        val secs = (durationMs / 1000L).coerceAtLeast(0L)
+        val dur = if (secs > 0L) "%d:%02d".format(secs / 60L, secs % 60L) else ""
+        return TrackItem(
+            title = title,
+            subtitle = artist,
+            artist = artist,
+            duration = dur,
+            thumb = thumb,
+            videoId = videoId
+        )
+    }
+}
+
+data class ListenSessionState(
+    val room: RoomState? = null,
+    val memberId: String? = null,
+    val memberToken: String? = null,
+    val hostToken: String? = null,
+    val serverUrl: String = DEFAULT_RELAY_URL,
+    val displayName: String = "Listener",
+    val status: String = "Terhubung ke relay HTTPS online. Bisa beda Wi-Fi atau kota.",
+    val syncStatus: String = "Ready",
+    val isError: Boolean = false,
+    val busy: Boolean = false,
+    val syncedVideoId: String = "",
+    val lastPushedVideoId: String = "",
+    val lastSeekSyncMs: Long = 0L,
+    val lastHostPushMs: Long = 0L
+) {
+    val isHost: Boolean get() = hostToken != null
+}
 
 @Serializable
 data class RoomMember(

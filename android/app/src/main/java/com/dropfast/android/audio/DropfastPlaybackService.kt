@@ -151,6 +151,7 @@ class DropfastPlaybackService : MediaSessionService() {
             autoAdaptive = lib.eqPreset == EqPreset.AUTO,
             speakerOutput = speaker,
             reverbWet = lib.soundReverb,
+            filterOpen = lib.soundFilter,
             lofiEnabled = lib.soundLofi,
             orbit8dEnabled = lib.sound8d
         )

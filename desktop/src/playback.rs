@@ -164,6 +164,7 @@ impl Playback {
         player.set_spatial_audio(saved.spatial_audio);
         player.set_speed(saved.sound_speed);
         player.set_reverb(saved.sound_reverb);
+        player.set_filter(saved.sound_filter);
         player.set_lofi(saved.sound_lofi);
         player.set_orbit_8d(saved.sound_8d);
         Self {

@@ -2,9 +2,11 @@ package com.dropfast.android
 
 import com.dropfast.android.data.DEFAULT_RELAY_URL
 import com.dropfast.android.data.ListenRelayClient
+import com.dropfast.android.data.RoomTrack
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.ui.buildQuizRound
+import com.dropfast.android.ui.filterHzReadout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -35,5 +37,14 @@ class ListenAndQuizTest {
             assertTrue(st.speed in 0.75f..1.25f)
             assertTrue(st.reverb in 0f..1f)
         }
+    }
+
+    @Test
+    fun roomTrackConvertsAndFilterReadoutScales() {
+        val item = RoomTrack(videoId = "abc", title = "Always", artist = "Daniel Caesar", durationMs = 225_000L).toTrackItem()
+        assertEquals("abc", item.videoId)
+        assertEquals("3:45", item.duration)
+        assertEquals("900Hz", filterHzReadout(0f))
+        assertEquals("20.0k", filterHzReadout(1f))
     }
 }

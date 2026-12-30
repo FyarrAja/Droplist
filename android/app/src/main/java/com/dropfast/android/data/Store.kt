@@ -175,6 +175,7 @@ class DropfastStore(context: Context) {
                 spatialAudio = style.spatial,
                 soundSpeed = style.speed,
                 soundReverb = style.reverb,
+                soundFilter = if (style == SoundStyle.LO_FI) 0.42f else 1.0f,
                 soundLofi = style.lofi,
                 sound8d = style.orbit8d
             )
@@ -187,6 +188,10 @@ class DropfastStore(context: Context) {
 
     fun setSoundReverb(reverb: Float) {
         commit(_state.value.copy(soundReverb = reverb.coerceIn(0f, 1f)))
+    }
+
+    fun setSoundFilter(filterOpen: Float) {
+        commit(_state.value.copy(soundFilter = filterOpen.coerceIn(0f, 1f)))
     }
 
     fun setSoundLofi(enabled: Boolean) {

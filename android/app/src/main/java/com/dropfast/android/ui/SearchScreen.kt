@@ -84,6 +84,7 @@ fun SearchScreen(
     onClearSearchPlayed: () -> Unit,
     onOpenWallpaper: () -> Unit,
     onOpenAccount: () -> Unit,
+    hasUpdateDot: Boolean = false,
     onPlayFromSearch: (List<TrackItem>, Int) -> Unit,
     onPlayFromHistory: (List<TrackItem>, Int) -> Unit,
     onOpenCollection: (TrackItem) -> Unit,
@@ -112,7 +113,8 @@ fun SearchScreen(
                 accountPhoto = accountPhoto,
                 hazeState = hazeState,
                 onOpenWallpaper = onOpenWallpaper,
-                onOpenProfile = onOpenAccount
+                onOpenProfile = onOpenAccount,
+                hasUpdateDot = hasUpdateDot
             )
         }
 

@@ -93,6 +93,10 @@ impl SettingsCategory {
     }
 }
 
+fn default_one() -> f32 {
+    1.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackupData {
     pub version: u32,
@@ -101,6 +105,8 @@ pub struct BackupData {
     pub search_history: Vec<String>,
     pub sound_speed: f32,
     pub sound_reverb: f32,
+    #[serde(default = "default_one")]
+    pub sound_filter: f32,
     pub sound_lofi: bool,
     pub sound_8d: bool,
     pub crossfade_secs: u8,
@@ -343,6 +349,7 @@ mod tests {
             search_history: vec!["always".to_owned()],
             sound_speed: 0.86,
             sound_reverb: 0.4,
+            sound_filter: 0.72,
             sound_lofi: true,
             sound_8d: false,
             crossfade_secs: 4,

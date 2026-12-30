@@ -40,6 +40,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
@@ -80,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.dropfast.android.data.DEFAULT_RELAY_URL
 import com.dropfast.android.data.ListenRelayClient
+import com.dropfast.android.data.ListenSessionState
 import com.dropfast.android.data.RoomState
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.TrackItem
@@ -147,10 +150,15 @@ private fun ProfileAvatar(
 @Composable
 fun TogetherScreen(
     library: PersistedLibrary,
+    session: ListenSessionState,
     currentTrack: TrackItem?,
     durationMs: Long,
     hazeState: HazeState,
     bottomPadding: PaddingValues,
+    onSessionChange: (ListenSessionState) -> Unit,
+    onRoomSynced: (RoomState) -> Unit,
+    onHostControl: (action: String, track: TrackItem?, posMs: Long?) -> Unit,
+    onHostPlayPause: () -> Unit,
     onSavePrefs: (relayUrl: String, displayName: String) -> Unit,
     onOpenWallpaper: () -> Unit,
     onOpenAccount: () -> Unit,
@@ -159,37 +167,25 @@ fun TogetherScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    val initialName = library.listenName.ifBlank { library.accountName.ifBlank { "Listener" } }
-    val initialRelay = library.relayUrl.takeIf { it.isNotBlank() && it != "http://127.0.0.1:8787" } ?: DEFAULT_RELAY_URL
-
-    var displayName by rememberSaveable { mutableStateOf(initialName) }
-    var serverUrl by rememberSaveable { mutableStateOf(initialRelay) }
+    var displayName by rememberSaveable { mutableStateOf(session.displayName) }
+    var serverUrl by rememberSaveable { mutableStateOf(session.serverUrl) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var roomNameDraft by rememberSaveable { mutableStateOf("Malam di Teras") }
     var joinCodeDraft by rememberSaveable { mutableStateOf("") }
     var chatDraft by remember { mutableStateOf("") }
 
-    var room by remember { mutableStateOf<RoomState?>(null) }
-    var memberId by remember { mutableStateOf<String?>(null) }
-    var memberToken by remember { mutableStateOf<String?>(null) }
-    var hostToken by remember { mutableStateOf<String?>(null) }
-    var status by remember { mutableStateOf("Terhubung ke relay HTTPS online. Bisa beda Wi-Fi atau kota.") }
-    var isError by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
     var copiedFlag by remember { mutableStateOf(false) }
     var lastBurstId by remember { mutableStateOf("") }
     var burstKind by remember { mutableStateOf("") }
     var burstCounter by remember { mutableIntStateOf(0) }
     val burstProgress = remember { Animatable(1f) }
 
-    val activeRoom = room
-    LaunchedEffect(activeRoom?.code) {
-        val code = activeRoom?.code ?: return@LaunchedEffect
-        while (true) {
-            delay(2500)
-            ListenRelayClient.fetchState(serverUrl, code).onSuccess { room = it }
-        }
-    }
+    val activeRoom = session.room
+    val memberId = session.memberId
+    val memberToken = session.memberToken
+    val busy = session.busy
+    val status = session.status
+    val isError = session.isError
 
     LaunchedEffect(activeRoom?.reactions?.lastOrNull()?.id) {
         val latest = activeRoom?.reactions?.lastOrNull() ?: return@LaunchedEffect
@@ -211,54 +207,66 @@ fun TogetherScreen(
 
     fun handleCreate() {
         if (busy) return
-        busy = true
-        isError = false
-        status = "Membuat room online..."
+        onSessionChange(session.copy(busy = true, isError = false, status = "Membuat room online...", serverUrl = serverUrl, displayName = displayName))
         onSavePrefs(serverUrl, displayName)
         scope.launch {
             ListenRelayClient.createRoom(serverUrl, roomNameDraft, displayName, library.accountPhoto)
                 .onSuccess { created ->
-                    memberId = created.hostId
-                    hostToken = created.hostToken
-                    memberToken = created.memberToken
-                    room = created.state
-                    status = "Hosting ${created.state.code}"
+                    onSessionChange(
+                        session.copy(
+                            memberId = created.hostId,
+                            hostToken = created.hostToken,
+                            memberToken = created.memberToken,
+                            room = created.state,
+                            serverUrl = serverUrl,
+                            displayName = displayName,
+                            status = "Hosting ${created.state.code}",
+                            syncStatus = "Host controlling",
+                            syncedVideoId = created.state.nowPlaying?.videoId.orEmpty(),
+                            lastPushedVideoId = currentTrack?.videoId.orEmpty(),
+                            isError = false,
+                            busy = false
+                        )
+                    )
                 }
                 .onFailure {
-                    isError = true
-                    status = it.message ?: "Gagal membuat room"
+                    onSessionChange(session.copy(busy = false, isError = true, status = it.message ?: "Gagal membuat room"))
                 }
-            busy = false
         }
     }
 
     fun handleJoin() {
         if (busy) return
-        busy = true
-        isError = false
-        status = "Bergabung ke room..."
+        onSessionChange(session.copy(busy = true, isError = false, status = "Bergabung ke room...", serverUrl = serverUrl, displayName = displayName))
         onSavePrefs(serverUrl, displayName)
         scope.launch {
             ListenRelayClient.joinRoom(serverUrl, joinCodeDraft, displayName, library.accountPhoto)
                 .onSuccess { joined ->
-                    memberId = joined.memberId
-                    memberToken = joined.memberToken
-                    hostToken = null
-                    room = joined.state
-                    status = "Masuk ke ${joined.state.code}"
+                    val next = session.copy(
+                        memberId = joined.memberId,
+                        memberToken = joined.memberToken,
+                        hostToken = null,
+                        room = joined.state,
+                        serverUrl = serverUrl,
+                        displayName = displayName,
+                        status = "Masuk ke ${joined.state.code}",
+                        syncedVideoId = "",
+                        isError = false,
+                        busy = false
+                    )
+                    onSessionChange(next)
+                    onRoomSynced(joined.state)
                 }
                 .onFailure {
-                    isError = true
-                    status = it.message ?: "Gagal bergabung"
+                    onSessionChange(session.copy(busy = false, isError = true, status = it.message ?: "Gagal bergabung"))
                 }
-            busy = false
         }
     }
 
     fun sendMemberAction(action: String, extra: (kotlinx.serialization.json.JsonObjectBuilder.() -> Unit)? = null) {
-        val cur = room ?: return
-        val mid = memberId ?: return
-        val mtok = memberToken ?: return
+        val cur = session.room ?: return
+        val mid = session.memberId ?: return
+        val mtok = session.memberToken ?: return
         scope.launch {
             val payload = buildJsonObject {
                 put("memberId", mid)
@@ -266,8 +274,8 @@ fun TogetherScreen(
                 extra?.invoke(this)
             }
             ListenRelayClient.postAction(serverUrl, cur.code, action, payload)
-                .onSuccess { room = it; isError = false }
-                .onFailure { isError = true; status = it.message ?: "Aksi gagal" }
+                .onSuccess { onRoomSynced(it) }
+                .onFailure { onSessionChange(session.copy(isError = true, status = it.message ?: "Aksi gagal")) }
         }
     }
 
@@ -476,13 +484,22 @@ fun TogetherScreen(
                         Text(if (copiedFlag) "Disalin!" else activeRoom.code, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
                         Icon(Icons.Rounded.ContentCopy, null, tint = DropfastColors.Muted, modifier = Modifier.size(12.dp))
                     }
+                    Row(
+                        modifier = Modifier.softGlass(CircleShape, tintColor = Color(0x6616161E)).padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        val sColor = if (session.syncStatus.contains("Synced") || session.syncStatus.contains("Host")) DropfastColors.LiveGreen else DropfastColors.WarnAmber
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(sColor))
+                        Text(session.syncStatus, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
+                    }
                     Spacer(Modifier.weight(1f))
                     Box(
                         modifier = Modifier
                             .size(34.dp)
                             .softGlass(CircleShape, tintColor = Color(0x6616161E))
                             .clickable {
-                                scope.launch { ListenRelayClient.fetchState(serverUrl, activeRoom.code).onSuccess { room = it } }
+                                scope.launch { ListenRelayClient.fetchState(serverUrl, activeRoom.code).onSuccess { onRoomSynced(it) } }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -496,10 +513,7 @@ fun TogetherScreen(
                                 val mid = memberId
                                 val mtok = memberToken
                                 val code = activeRoom.code
-                                room = null
-                                memberId = null
-                                memberToken = null
-                                hostToken = null
+                                onSessionChange(ListenSessionState(serverUrl = serverUrl, displayName = displayName, status = "Keluar dari room."))
                                 if (mid != null && mtok != null) {
                                     scope.launch {
                                         ListenRelayClient.postAction(serverUrl, code, "leave", buildJsonObject {
@@ -540,13 +554,60 @@ fun TogetherScreen(
                             }
                         }
                     }
+                    if (session.isHost) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (np != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(CircleShape)
+                                        .background(DropfastColors.Accent)
+                                        .clickable { onHostPlayPause() },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(if (activeRoom.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = DropfastColors.OnAccent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (activeRoom.playing) "Pause all" else "Play all", style = MaterialTheme.typography.labelSmall, color = DropfastColors.OnAccent, fontWeight = FontWeight.Bold)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .height(38.dp)
+                                        .softGlass(CircleShape, tintColor = Color(0x40FFFFFF))
+                                        .clickable { onHostControl("next", null, null) }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SkipNext, "Skip", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text("Skip", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                }
+                            }
+                            if (currentTrack != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .softGlass(CircleShape, tintColor = if (np == null) Color(0xAAFFFFFF) else Color(0x40FFFFFF))
+                                        .clickable { onHostControl("set_track", currentTrack, durationMs) },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Rounded.CellTower, null, tint = if (np == null) DropfastColors.OnAccent else Color.White, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Play now", style = MaterialTheme.typography.labelSmall, color = if (np == null) DropfastColors.OnAccent else Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(40.dp)
                                 .clip(CircleShape)
-                                .background(DropfastColors.Accent)
+                                .background(if (session.isHost) Color(0x28FFFFFF) else DropfastColors.Accent)
                                 .clickable {
                                     val t = currentTrack ?: return@clickable
                                     sendMemberAction("request") {
@@ -563,11 +624,11 @@ fun TogetherScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Icon(Icons.Rounded.MusicNote, null, tint = DropfastColors.OnAccent, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.MusicNote, null, tint = if (session.isHost) Color.White else DropfastColors.OnAccent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Queue current", style = MaterialTheme.typography.labelMedium, color = DropfastColors.OnAccent)
+                            Text("Queue current", style = MaterialTheme.typography.labelMedium, color = if (session.isHost) Color.White else DropfastColors.OnAccent)
                         }
-                        if (np != null) {
+                        if (np != null && !session.isHost) {
                             val needed = activeRoom.skipNeeded.coerceAtLeast(1)
                             val frac = (activeRoom.skipVotes.toFloat() / needed.toFloat()).coerceIn(0f, 1f)
                             Row(

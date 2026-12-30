@@ -52,6 +52,7 @@ fun HomeScreen(
     onRetry: () -> Unit,
     onOpenWallpaper: () -> Unit,
     onOpenAccount: () -> Unit,
+    hasUpdateDot: Boolean = false,
     onPlayTrack: (List<TrackItem>, Int) -> Unit,
     onOpenCollection: (TrackItem) -> Unit,
     onAddNext: (TrackItem) -> Unit,
@@ -80,7 +81,8 @@ fun HomeScreen(
                 accountPhoto = accountPhoto,
                 hazeState = hazeState,
                 onOpenWallpaper = onOpenWallpaper,
-                onOpenProfile = onOpenAccount
+                onOpenProfile = onOpenAccount,
+                hasUpdateDot = hasUpdateDot
             )
         }
 

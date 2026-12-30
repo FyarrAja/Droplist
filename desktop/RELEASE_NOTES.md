@@ -1,6 +1,5 @@
-- Restored translucent smoked glassmorphism across Listen Together, Quiz, Updates, Settings, modals, popups, and the notice toast
-- Added a larger frosted-glass bottom update banner above the player bar when a newer release is available, with Install now, Details, and dismiss controls
-- Listen Together now uses the secure Cloudflare Workers HTTPS relay by default for cross-network listening, with per-member token auth, URL sanitization, rate limits, and 6-hour auto-cleanup
-- Live chat now shows circular profile avatars (YouTube Music photo or unique color initial), host crown, and your full sender name alongside You
-- Fixed Guess the Song anti-cheat masking across the player bar, queue, lyrics, desktop overlay, Windows SMTC, and Discord Rich Presence, plus a 48-tick circular countdown ring and accurate bonus scoring
-- Fixed star and sparkle reaction icons in Listen Together
+- Listen Together now truly syncs audio playback in real time: the host acts as the single source of truth for track changes, play/pause, seeks, queue-first starts, and vote-skips
+- Added host controls inside Listen Together (Pause/Play all, Play now, Skip) and a live sync status pill for listeners
+- Replaced static Sound style buttons with an interactive DJ Sound Mixer console featuring rotary draggable knobs (Speed, continuous 2-pole Filter 900 Hz - 20 kHz, Reverb, Crossfade) and tactile FX pads (Bass boost, Lo-Fi tape, Spatial wide, 8D orbit, Even volume, Block AI)
+- Added compact starting-point macros that twist every knob and FX pad freely, plus a compact DJ Mixer inside the bottom player bar popover
+- Android now runs Listen Together sync polling across every tab and shares the same rotary DJ Sound Mixer and variable low-pass filter

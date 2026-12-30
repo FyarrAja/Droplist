@@ -143,6 +143,10 @@ pub enum Repeat {
     One,
 }
 
+fn default_one() -> f32 {
+    1.0
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -187,6 +191,8 @@ pub struct Saved {
     pub sound_style: SoundStyle,
     pub sound_speed: f32,
     pub sound_reverb: f32,
+    #[serde(default = "default_one")]
+    pub sound_filter: f32,
     pub sound_lofi: bool,
     pub sound_8d: bool,
     pub crossfade_secs: u8,
@@ -320,6 +326,7 @@ impl Default for Saved {
             sound_style: SoundStyle::Original,
             sound_speed: 1.0,
             sound_reverb: 0.0,
+            sound_filter: 1.0,
             sound_lofi: false,
             sound_8d: false,
             crossfade_secs: 0,
@@ -512,6 +519,7 @@ pub enum Action {
     ToggleSoundBypass,
     SetSoundSpeed(f32),
     SetSoundReverb(f32),
+    SetSoundFilter(f32),
     SetSoundLoFi(bool),
     SetSound8D(bool),
     SetCrossfadeSecs(u8),
@@ -536,6 +544,9 @@ pub enum Action {
     ListenReact(String),
     ListenVoteSkip,
     ListenRequestCurrent,
+    ListenHostPlayPause,
+    ListenHostSetCurrent,
+    ListenHostNext,
     BlockAiMusic(bool),
     Sleep(SleepChoice),
     SetBackdrop(Backdrop),
@@ -1479,6 +1490,148 @@ impl App {
         }
     }
 
+    fn push_host_control(&mut self, action: &'static str, mut extra: serde_json::Value) {
+        let Some(state) = &self.listen.state else { return };
+        let Some(host_token) = &self.listen.host_token else { return };
+        if let Some(obj) = extra.as_object_mut() {
+            obj.insert("hostToken".to_owned(), serde_json::json!(host_token));
+            obj.insert("action".to_owned(), serde_json::json!(action));
+        }
+        let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+        self.listen.last_host_push = Some(Instant::now());
+        self.listen.busy = true;
+        self.background(move |yt| Some(Event::ListenSynced(listen::post_action(&yt.agent, &server, &code, "control", extra))));
+    }
+
+    fn maybe_host_sync_cmd(&mut self, playback: &Playback) -> Option<(&'static str, serde_json::Value)> {
+        if self.listen.last_host_push.is_some_and(|t| t.elapsed() < Duration::from_millis(1800)) {
+            return None;
+        }
+        let item = self.now_playing()?.clone();
+        let local_playing = !playback.player.wants_pause();
+        let local_pos = playback.position_ms();
+        let room_vid = self
+            .listen
+            .state
+            .as_ref()
+            .and_then(|s| s.now_playing.as_ref())
+            .map(|t| t.video_id.clone())
+            .unwrap_or_default();
+        let state_playing = self.listen.state.as_ref()?.playing;
+        let state_pos = self.listen.state.as_ref()?.position_ms;
+        if item.video_id != self.listen.last_pushed_video && item.video_id != room_vid {
+            self.listen.synced_video_id = item.video_id.clone();
+            self.listen.last_pushed_video = item.video_id.clone();
+            self.listen.last_pushed_playing = Some(local_playing);
+            self.listen.sync_status = "Host controlling".to_owned();
+            return Some((
+                "set_track",
+                serde_json::json!({
+                    "track": {
+                        "videoId": item.video_id,
+                        "title": item.title,
+                        "artist": item.subtitle,
+                        "thumb": self.saved.covers.of(&item),
+                        "durationMs": self.player.duration_ms(),
+                        "requestedBy": self.listen.display_name,
+                    }
+                }),
+            ));
+        }
+        if room_vid == item.video_id {
+            if state_playing != local_playing {
+                self.listen.last_pushed_playing = Some(local_playing);
+                return Some((if local_playing { "play" } else { "pause" }, serde_json::json!({ "positionMs": local_pos })));
+            }
+            let drift = (local_pos as i64 - state_pos as i64).abs();
+            if drift > 3000 && self.player.duration_ms() > 0 {
+                return Some(("seek", serde_json::json!({ "positionMs": local_pos })));
+            }
+        }
+        None
+    }
+
+    fn sync_room_playback(&mut self, state: &listen::RoomState, playback: &mut Playback) {
+        if self.quiz_hiding_track() {
+            return;
+        }
+        let local_vid = self.now_playing().map(|it| it.video_id.clone()).unwrap_or_default();
+        if self.listen.is_host() {
+            self.listen.sync_status = "Host controlling".to_owned();
+            match &state.now_playing {
+                Some(track) if track.video_id != self.listen.synced_video_id => {
+                    self.listen.synced_video_id = track.video_id.clone();
+                    self.listen.last_pushed_video = track.video_id.clone();
+                    self.listen.last_pushed_playing = Some(state.playing);
+                    if local_vid != track.video_id {
+                        let _ = playback.play(vec![room_track_to_item(track)], 0);
+                        playback.player.set_paused(!state.playing);
+                    }
+                }
+                None if !self.listen.synced_video_id.is_empty() => {
+                    self.listen.synced_video_id.clear();
+                    self.listen.last_pushed_video.clear();
+                    playback.player.set_paused(true);
+                }
+                _ => {}
+            }
+            return;
+        }
+        match &state.now_playing {
+            None => {
+                if !self.listen.synced_video_id.is_empty() {
+                    self.listen.synced_video_id.clear();
+                    self.listen.pending_seek_ms = None;
+                    playback.player.set_paused(true);
+                }
+                self.listen.sync_status = "Waiting for host".to_owned();
+            }
+            Some(track) => {
+                if local_vid != track.video_id || self.listen.synced_video_id != track.video_id {
+                    self.listen.synced_video_id = track.video_id.clone();
+                    self.listen.pending_seek_ms = (state.position_ms > 3500).then_some(state.position_ms);
+                    let _ = playback.play(vec![room_track_to_item(track)], 0);
+                    playback.player.set_paused(!state.playing);
+                    self.listen.sync_status = if state.playing {
+                        "Syncing track...".to_owned()
+                    } else {
+                        "Paused by host".to_owned()
+                    };
+                    return;
+                }
+                let want_paused = !state.playing;
+                if playback.player.wants_pause() != want_paused {
+                    playback.player.set_paused(want_paused);
+                }
+                if !state.playing {
+                    self.listen.sync_status = "Paused by host".to_owned();
+                    return;
+                }
+                let dur = self.player.duration_ms();
+                if dur == 0 {
+                    self.listen.sync_status = "Buffering track...".to_owned();
+                    return;
+                }
+                if let Some(seek_to) = self.listen.pending_seek_ms.take() {
+                    playback.player.seek(seek_to.min(dur.saturating_sub(1000)));
+                    self.listen.last_seek_sync = Some(Instant::now());
+                    self.listen.sync_status = "Synced · ±0.0s".to_owned();
+                    return;
+                }
+                let local_pos = playback.position_ms();
+                let diff = local_pos as i64 - state.position_ms as i64;
+                let can_seek = self.listen.last_seek_sync.is_none_or(|t| t.elapsed() >= Duration::from_millis(2500));
+                if diff.abs() > 3500 && can_seek {
+                    playback.player.seek(state.position_ms.min(dur.saturating_sub(1000)));
+                    self.listen.last_seek_sync = Some(Instant::now());
+                    self.listen.sync_status = "Resyncing...".to_owned();
+                } else {
+                    self.listen.sync_status = format!("Synced · ±{:.1}s", diff.abs() as f32 / 1000.0);
+                }
+            }
+        }
+    }
+
     fn sync(&mut self, playback: &mut Playback) {
         self.saved.volume = playback.player.volume();
         self.sleep = playback.sleep();
@@ -1691,6 +1844,12 @@ impl App {
                             self.listen.member_token = Some(member_token);
                             self.listen.host_token = Some(host_token);
                             self.listen.status = format!("Hosting room {}", state.code);
+                            self.listen.sync_status = "Host controlling".to_owned();
+                            self.listen.synced_video_id = state.now_playing.as_ref().map(|t| t.video_id.clone()).unwrap_or_default();
+                            self.listen.last_pushed_video = self.now_playing().map(|t| t.video_id.clone()).unwrap_or_default();
+                            self.listen.last_pushed_playing = Some(!playback.player.wants_pause());
+                            self.listen.pending_seek_ms = None;
+                            self.listen.received_at = Some(Instant::now());
                             self.listen.state = Some(state);
                             self.last_listen_poll = Instant::now();
                         }
@@ -1705,6 +1864,10 @@ impl App {
                             self.listen.member_token = Some(member_token);
                             self.listen.host_token = None;
                             self.listen.status = format!("Joined room {}", state.code);
+                            self.listen.synced_video_id.clear();
+                            self.listen.pending_seek_ms = None;
+                            self.listen.received_at = Some(Instant::now());
+                            self.sync_room_playback(&state, playback);
                             self.listen.state = Some(state);
                             self.last_listen_poll = Instant::now();
                         }
@@ -1720,6 +1883,8 @@ impl App {
                             {
                                 self.listen.host_token = None;
                             }
+                            self.listen.received_at = Some(Instant::now());
+                            self.sync_room_playback(&state, playback);
                             self.listen.state = Some(state);
                             self.last_listen_poll = Instant::now();
                         }
@@ -2150,7 +2315,24 @@ impl App {
             Action::PlayNext(item) => playback.play_next(item),
             Action::Enqueue(item) => playback.enqueue(item),
             Action::Remove(index) => playback.remove(index),
-            Action::Toggle | Action::Next | Action::Previous | Action::Seek(_) | Action::Pause(_) => playback.press(action),
+            Action::Toggle | Action::Next | Action::Previous | Action::Seek(_) | Action::Pause(_) => {
+                let is_toggle_or_pause = matches!(action, Action::Toggle | Action::Pause(_));
+                let seek_target = match action {
+                    Action::Seek(ms) => Some(ms),
+                    _ => None,
+                };
+                playback.press(action);
+                if self.listen.is_host() && !self.quiz_hiding_track() {
+                    if let Some(ms) = seek_target {
+                        self.push_host_control("seek", serde_json::json!({ "positionMs": ms }));
+                    } else if is_toggle_or_pause {
+                        let playing = !playback.player.wants_pause();
+                        let pos = playback.position_ms();
+                        self.listen.last_pushed_playing = Some(playing);
+                        self.push_host_control(if playing { "play" } else { "pause" }, serde_json::json!({ "positionMs": pos }));
+                    }
+                }
+            }
             Action::Volume(volume) => {
                 self.saved.volume = volume.clamp(0.0, 1.0);
                 playback.player.set_volume(self.saved.volume);
@@ -2220,12 +2402,14 @@ impl App {
             }
             Action::SetSoundStyle(style) => {
                 let (eq, bass, spatial, speed, reverb, lofi, orbit) = style.profile();
+                let filter = style.default_filter();
                 self.saved.sound_style = style;
                 self.saved.eq_preset = eq;
                 self.saved.bass_boost = bass;
                 self.saved.spatial_audio = spatial;
                 self.saved.sound_speed = speed;
                 self.saved.sound_reverb = reverb;
+                self.saved.sound_filter = filter;
                 self.saved.sound_lofi = lofi;
                 self.saved.sound_8d = orbit;
                 self.sound_bypass = false;
@@ -2245,6 +2429,11 @@ impl App {
                 let clamped = wet.clamp(0.0, 1.0);
                 self.saved.sound_reverb = clamped;
                 playback.player.set_reverb(clamped);
+            }
+            Action::SetSoundFilter(open) => {
+                let clamped = open.clamp(0.0, 1.0);
+                self.saved.sound_filter = clamped;
+                playback.player.set_filter(clamped);
             }
             Action::SetSoundLoFi(enabled) => {
                 self.saved.sound_lofi = enabled;
@@ -2284,6 +2473,7 @@ impl App {
                     search_history: self.saved.search_history.clone(),
                     sound_speed: self.saved.sound_speed,
                     sound_reverb: self.saved.sound_reverb,
+                    sound_filter: self.saved.sound_filter,
                     sound_lofi: self.saved.sound_lofi,
                     sound_8d: self.saved.sound_8d,
                     crossfade_secs: self.saved.crossfade_secs,
@@ -2314,6 +2504,7 @@ impl App {
                         self.saved.search_history = data.search_history;
                         self.saved.sound_speed = data.sound_speed.clamp(0.75, 1.25);
                         self.saved.sound_reverb = data.sound_reverb.clamp(0.0, 1.0);
+                        self.saved.sound_filter = data.sound_filter.clamp(0.0, 1.0);
                         self.saved.sound_lofi = data.sound_lofi;
                         self.saved.sound_8d = data.sound_8d;
                         self.saved.crossfade_secs = data.crossfade_secs.min(12);
@@ -2322,6 +2513,7 @@ impl App {
                         self.saved.quiz_total_points = data.quiz_total_points.max(self.saved.quiz_total_points);
                         playback.player.set_speed(self.saved.sound_speed);
                         playback.player.set_reverb(self.saved.sound_reverb);
+                        playback.player.set_filter(self.saved.sound_filter);
                         playback.player.set_lofi(self.saved.sound_lofi);
                         playback.player.set_orbit_8d(self.saved.sound_8d);
                         self.backup_status = format!("Restored {} liked & {} recent tracks.", self.saved.liked.len(), self.saved.recent.len());
@@ -2431,6 +2623,12 @@ impl App {
                 }
                 self.listen.member_token = None;
                 self.listen.host_token = None;
+                self.listen.synced_video_id.clear();
+                self.listen.last_pushed_video.clear();
+                self.listen.last_pushed_playing = None;
+                self.listen.pending_seek_ms = None;
+                self.listen.received_at = None;
+                self.listen.sync_status = "Ready".to_owned();
                 self.listen.status = "Left the room.".to_owned();
             }
             Action::ListenSyncNow => {
@@ -2492,6 +2690,37 @@ impl App {
                         }
                     });
                     self.background(move |yt| Some(Event::ListenSynced(listen::post_action(&yt.agent, &server, &code, "request", payload))));
+                }
+            }
+            Action::ListenHostPlayPause => {
+                if self.listen.is_host() && self.listen.state.as_ref().is_some_and(|s| s.now_playing.is_some()) {
+                    let next_playing = playback.player.wants_pause();
+                    playback.player.set_paused(!next_playing);
+                    let pos = playback.position_ms();
+                    self.listen.last_pushed_playing = Some(next_playing);
+                    self.push_host_control(if next_playing { "play" } else { "pause" }, serde_json::json!({ "positionMs": pos }));
+                }
+            }
+            Action::ListenHostSetCurrent => {
+                if self.listen.is_host() && let Some(item) = self.now_playing().cloned() {
+                    let track = serde_json::json!({
+                        "videoId": item.video_id,
+                        "title": item.title,
+                        "artist": item.subtitle,
+                        "thumb": self.saved.covers.of(&item),
+                        "durationMs": self.player.duration_ms(),
+                        "requestedBy": self.listen.display_name,
+                    });
+                    self.listen.synced_video_id = item.video_id.clone();
+                    self.listen.last_pushed_video = item.video_id;
+                    self.listen.last_pushed_playing = Some(!playback.player.wants_pause());
+                    self.listen.sync_status = "Host controlling".to_owned();
+                    self.push_host_control("set_track", serde_json::json!({ "track": track }));
+                }
+            }
+            Action::ListenHostNext => {
+                if self.listen.is_host() {
+                    self.push_host_control("next", serde_json::json!({}));
                 }
             }
             Action::BlockAiMusic(enabled) => {
@@ -3541,8 +3770,33 @@ impl eframe::App for App {
         } else if self.faded_track.take().is_some() {
             playback.player.restore_level();
         }
+        if !self.listen.is_host()
+            && let Some(seek_to) = self.listen.pending_seek_ms
+            && self.player.duration_ms() > 0
+        {
+            let dur = self.player.duration_ms();
+            playback.player.seek(seek_to.min(dur.saturating_sub(1000)));
+            self.listen.pending_seek_ms = None;
+            self.listen.last_seek_sync = Some(Instant::now());
+            self.listen.sync_status = "Synced · ±0.0s".to_owned();
+        }
         if self.listen.state.is_some() && !self.listen.busy && self.last_listen_poll.elapsed() >= Duration::from_secs(2) {
-            if let Some(state) = &self.listen.state {
+            if self.listen.is_host() && !self.quiz_hiding_track() {
+                let maybe_push = self.maybe_host_sync_cmd(&playback);
+                if let Some((cmd, extra)) = maybe_push {
+                    self.last_listen_poll = Instant::now();
+                    self.push_host_control(cmd, extra);
+                } else if let Some(state) = &self.listen.state {
+                    let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                    self.listen.busy = true;
+                    self.last_listen_poll = Instant::now();
+                    let (yt, sender) = (self.yt.clone(), self.sender.clone());
+                    std::thread::spawn(move || {
+                        let _ = sender.send(Event::ListenSynced(listen::fetch_state(&yt.agent, &server, &code)));
+                        wake::wake();
+                    });
+                }
+            } else if let Some(state) = &self.listen.state {
                 let (server, code) = (self.listen.server_url.clone(), state.code.clone());
                 self.listen.busy = true;
                 self.last_listen_poll = Instant::now();
@@ -3700,6 +3954,27 @@ fn release_notes(text: &str) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_owned)
         .collect()
+}
+
+fn room_track_to_item(t: &listen::RoomTrack) -> Item {
+    Item {
+        title: t.title.clone(),
+        subtitle: t.artist.clone(),
+        extra: String::new(),
+        duration: if t.duration_ms > 0 {
+            let secs = t.duration_ms / 1000;
+            format!("{}:{:02}", secs / 60, secs % 60)
+        } else {
+            String::new()
+        },
+        thumb: t.thumb.clone(),
+        video_id: t.video_id.clone(),
+        browse_id: String::new(),
+        artist_id: String::new(),
+        album_id: String::new(),
+        is_artist: false,
+        artists: Vec::new(),
+    }
 }
 
 fn public_sections(parts: &[(usize, Vec<Section>)]) -> Vec<Section> {

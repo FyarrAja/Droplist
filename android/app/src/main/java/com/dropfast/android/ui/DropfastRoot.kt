@@ -98,10 +98,17 @@ import androidx.compose.ui.zIndex
 import com.dropfast.android.BuildConfig
 import com.dropfast.android.R
 import com.dropfast.android.audio.PlaybackController
+import com.dropfast.android.data.DEFAULT_RELAY_URL
 import com.dropfast.android.data.DropfastStore
 import com.dropfast.android.data.InnerTubeClient
+import com.dropfast.android.data.ListenRelayClient
+import com.dropfast.android.data.ListenSessionState
 import com.dropfast.android.data.ReleaseUpdate
+import com.dropfast.android.data.RoomState
 import com.dropfast.android.data.UpdateChecker
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.math.abs
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.model.SectionBlock
 import com.dropfast.android.model.TrackItem
@@ -168,6 +175,136 @@ fun DropfastRoot(
     var updateProgress by remember { mutableStateOf(0f) }
     var updateMsg by remember { mutableStateOf("Versi terpasang v${BuildConfig.VERSION_NAME}") }
     var quizState by remember { mutableStateOf(QuizUiState()) }
+    var listenSession by remember {
+        mutableStateOf(
+            ListenSessionState(
+                serverUrl = library.relayUrl.takeIf { it.isNotBlank() && it != "http://127.0.0.1:8787" } ?: DEFAULT_RELAY_URL,
+                displayName = library.listenName.ifBlank { library.accountName.ifBlank { "Listener" } }
+            )
+        )
+    }
+
+    fun applyRoomSync(nextRoom: RoomState) {
+        var next = listenSession.copy(room = nextRoom, isError = false)
+        if (next.hostToken != null && next.memberId != null && nextRoom.hostId != next.memberId) {
+            next = next.copy(hostToken = null)
+        }
+        if (quizState.hidingTrack) {
+            listenSession = next
+            return
+        }
+        val pb = playback.state.value
+        val localVid = pb.currentTrack?.videoId.orEmpty()
+        val np = nextRoom.nowPlaying
+        if (next.isHost) {
+            next = next.copy(syncStatus = "Host controlling")
+            if (np != null && np.videoId != next.syncedVideoId) {
+                next = next.copy(syncedVideoId = np.videoId, lastPushedVideoId = np.videoId)
+                if (localVid != np.videoId) {
+                    playback.playSyncedTrack(np.toTrackItem(), 0L, nextRoom.playing)
+                }
+            } else if (np == null && next.syncedVideoId.isNotEmpty()) {
+                next = next.copy(syncedVideoId = "", lastPushedVideoId = "")
+                playback.setPlaying(false)
+            }
+            listenSession = next
+            return
+        }
+        if (np == null) {
+            if (next.syncedVideoId.isNotEmpty()) {
+                playback.setPlaying(false)
+                next = next.copy(syncedVideoId = "")
+            }
+            listenSession = next.copy(syncStatus = "Menunggu host")
+            return
+        }
+        if (localVid != np.videoId || next.syncedVideoId != np.videoId) {
+            playback.playSyncedTrack(np.toTrackItem(), nextRoom.positionMs, nextRoom.playing)
+            listenSession = next.copy(
+                syncedVideoId = np.videoId,
+                syncStatus = if (nextRoom.playing) "Menyinkronkan..." else "Dijeda host"
+            )
+            return
+        }
+        if (pb.isPlaying != nextRoom.playing) {
+            playback.setPlaying(nextRoom.playing)
+        }
+        if (!nextRoom.playing) {
+            listenSession = next.copy(syncStatus = "Dijeda host")
+            return
+        }
+        if (pb.durationMs <= 0L) {
+            listenSession = next.copy(syncStatus = "Buffering...")
+            return
+        }
+        val diff = pb.positionMs - nextRoom.positionMs
+        val nowMs = System.currentTimeMillis()
+        if (abs(diff) > 3500L && nowMs - next.lastSeekSyncMs >= 2500L) {
+            playback.seekTo(nextRoom.positionMs.coerceAtMost((pb.durationMs - 1000L).coerceAtLeast(0L)))
+            listenSession = next.copy(lastSeekSyncMs = nowMs, syncStatus = "Resyncing...")
+        } else {
+            listenSession = next.copy(syncStatus = "Synced · ±${"%.1f".format(abs(diff) / 1000f)}s")
+        }
+    }
+
+    fun sendHostControl(action: String, track: TrackItem? = null, posMs: Long? = null) {
+        val cur = listenSession
+        val room = cur.room ?: return
+        val htok = cur.hostToken ?: return
+        val payload = buildJsonObject {
+            put("hostToken", htok)
+            put("action", action)
+            if (posMs != null) put("positionMs", posMs.coerceAtLeast(0L))
+            if (track != null) {
+                put("track", buildJsonObject {
+                    put("videoId", track.videoId)
+                    put("title", track.title)
+                    put("artist", track.displayArtist)
+                    put("thumb", track.thumb)
+                    put("durationMs", posMs ?: track.parsedDurationMs())
+                    put("requestedBy", cur.displayName)
+                })
+            }
+        }
+        listenSession = cur.copy(
+            lastHostPushMs = System.currentTimeMillis(),
+            syncedVideoId = if (action == "set_track" && track != null) track.videoId else cur.syncedVideoId,
+            lastPushedVideoId = if (action == "set_track" && track != null) track.videoId else cur.lastPushedVideoId
+        )
+        scope.launch {
+            ListenRelayClient.postAction(cur.serverUrl, room.code, "control", payload)
+                .onSuccess { applyRoomSync(it) }
+        }
+    }
+
+    LaunchedEffect(listenSession.room?.code) {
+        val code = listenSession.room?.code ?: return@LaunchedEffect
+        while (true) {
+            delay(2000)
+            val cur = listenSession
+            val room = cur.room ?: break
+            val pb = playback.state.value
+            val localVid = pb.currentTrack?.videoId.orEmpty()
+            val roomVid = room.nowPlaying?.videoId.orEmpty()
+            val nowMs = System.currentTimeMillis()
+            if (cur.isHost && !quizState.hidingTrack && nowMs - cur.lastHostPushMs >= 1600L && localVid.isNotBlank()) {
+                when {
+                    localVid != cur.lastPushedVideoId && localVid != roomVid -> {
+                        sendHostControl("set_track", pb.currentTrack, pb.durationMs)
+                    }
+                    roomVid == localVid && pb.isPlaying != room.playing -> {
+                        sendHostControl(if (pb.isPlaying) "play" else "pause", null, pb.positionMs)
+                    }
+                    roomVid == localVid && pb.durationMs > 0L && abs(pb.positionMs - room.positionMs) > 3000L -> {
+                        sendHostControl("seek", null, pb.positionMs)
+                    }
+                    else -> ListenRelayClient.fetchState(cur.serverUrl, code).onSuccess { applyRoomSync(it) }
+                }
+            } else {
+                ListenRelayClient.fetchState(cur.serverUrl, code).onSuccess { applyRoomSync(it) }
+            }
+        }
+    }
 
     fun triggerUpdateCheck(manual: Boolean = false) {
         if (updateBusy || updateChecking) return
@@ -589,10 +726,19 @@ fun DropfastRoot(
                     ) {
                         TogetherScreen(
                             library = library,
+                            session = listenSession,
                             currentTrack = currentTrack,
                             durationMs = durMs,
                             hazeState = backdropHaze,
                             bottomPadding = bottomPadding,
+                            onSessionChange = { listenSession = it },
+                            onRoomSynced = { applyRoomSync(it) },
+                            onHostControl = { action, track, posMs -> sendHostControl(action, track, posMs) },
+                            onHostPlayPause = {
+                                val nextPlay = !playback.state.value.isPlaying
+                                playback.setPlaying(nextPlay)
+                                sendHostControl(if (nextPlay) "play" else "pause", null, playback.state.value.positionMs)
+                            },
                             onSavePrefs = { url, name -> store.setListenPrefs(url, name) },
                             onOpenWallpaper = { showWallpaper = true },
                             onOpenAccount = { showProfile = true },
@@ -867,6 +1013,7 @@ fun DropfastRoot(
                 onSetSpatialAudio = { playback.setSpatialAudio(it) },
                 onSetSoundStyle = { playback.setSoundStyle(it) },
                 onSetSoundSpeed = { playback.setSoundSpeed(it) },
+                onSetSoundFilter = { playback.setSoundFilter(it) },
                 onSetSoundReverb = { playback.setSoundReverb(it) },
                 onSetSoundLofi = { playback.setSoundLofi(it) },
                 onSetSound8d = { playback.setSound8d(it) },

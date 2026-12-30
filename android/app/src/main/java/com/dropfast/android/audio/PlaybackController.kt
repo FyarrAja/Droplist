@@ -526,6 +526,74 @@ class PlaybackController(
         DropfastPlaybackService.instance?.applyAudioEffects()
     }
 
+    fun setSoundFilter(filterOpen: Float) {
+        store.setSoundFilter(filterOpen)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setPlaying(shouldPlay: Boolean) {
+        val mc = mediaController ?: return
+        if (shouldPlay && !mc.isPlaying) {
+            mc.play()
+        } else if (!shouldPlay && mc.isPlaying) {
+            mc.pause()
+        }
+    }
+
+    fun playSyncedTrack(track: TrackItem, startPosMs: Long = 0L, playWhenReady: Boolean = true) {
+        if (!track.isSong) return
+        radioJob?.cancel()
+        playJob?.cancel()
+        unshuffledQueue = listOf(track)
+        _state.value = _state.value.copy(
+            queue = listOf(track),
+            currentIndex = 0,
+            durationMs = track.parsedDurationMs(),
+            positionMs = startPosMs,
+            isLoading = true,
+            error = null
+        )
+        triedFallbackForId = ""
+        retriedCurrentId = ""
+        if (mediaController == null) {
+            pendingPlay = track to startPosMs
+            return
+        }
+        playJob = scope.launch {
+            api.resolveStream(track.videoId).onSuccess { stream ->
+                lastStream = stream
+                val mc = mediaController ?: return@onSuccess
+                val meta = MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.displayArtist)
+                    .setArtworkUri(track.thumb.takeIf { it.isNotBlank() }?.let(Uri::parse))
+                    .build()
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(track.videoId)
+                    .setUri(stream.url)
+                    .setMediaMetadata(meta)
+                    .build()
+                mc.setMediaItem(mediaItem, startPosMs.coerceAtLeast(0L))
+                mc.volume = if (store.state.value.normalizeVolume) stream.loudnessGain.coerceIn(0.78f, 1.0f) else 1.0f
+                mc.prepare()
+                if (playWhenReady) mc.play() else mc.pause()
+                DropfastPlaybackService.instance?.applyAudioEffects()
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    isPlaying = playWhenReady,
+                    durationMs = stream.durationMs.takeIf { it > 0L } ?: _state.value.durationMs
+                )
+                fetchLyrics(track)
+            }.onFailure { err ->
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    isPlaying = false,
+                    error = err.message ?: "Gagal memuat lagu room"
+                )
+            }
+        }
+    }
+
     fun setSoundLofi(enabled: Boolean) {
         store.setSoundLofi(enabled)
         DropfastPlaybackService.instance?.applyAudioEffects()

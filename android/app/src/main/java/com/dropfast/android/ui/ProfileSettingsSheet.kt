@@ -92,10 +92,10 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Dengar Bareng (Listen Together) lintas kota lewat relay Cloudflare HTTPS dengan avatar chat, mahkota host, dan animasi reaksi",
-    "Tebak Lagu (Quiz 10 ronde) dengan ring hitung mundur 48 tick dan anti-cheat mini player",
-    "10 Sound Styles DSP (Slowed+, Nightcore, Lo-Fi, 8D Orbit, Concert, Heavy Bass, dll.) + slider kecepatan & reverb",
-    "Glassmorphism lebih transparan di semua kartu serta banner bawah Update tersedia"
+    "Sinkronisasi musik real-time di Dengar Bareng: host menjadi sumber utama (ganti lagu, play/pause, seek, vote-skip otomatis jalan di semua anggota)",
+    "DJ Sound Mixer dengan rotary knob (Speed, Filter Low-Pass 900 Hz - 20 kHz, Reverb, Bass) dan tombol FX pads (Bass Boost, Lo-Fi, Spatial, 8D)",
+    "Polling room aktif lintas tab agar musik tetap sinkron walau membuka Cari, Beranda, atau Library",
+    "Macro 10 mode sekarang mengubah posisi knob & pad sebagai titik awal yang bebas di-mix lagi"
 )
 
 @Composable
@@ -112,6 +112,7 @@ fun ProfileSettingsSheet(
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetSoundStyle: (SoundStyle) -> Unit = {},
     onSetSoundSpeed: (Float) -> Unit = {},
+    onSetSoundFilter: (Float) -> Unit = {},
     onSetSoundReverb: (Float) -> Unit = {},
     onSetSoundLofi: (Boolean) -> Unit = {},
     onSetSound8d: (Boolean) -> Unit = {},
@@ -295,43 +296,17 @@ fun ProfileSettingsSheet(
                                         }
                                     }
                                     GroupDivider()
-                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Row(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                IconBadge(Icons.Rounded.GraphicEq)
-                                                Column {
-                                                    Text("Bass Boost", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
-                                                    Text(if (library.bassBoost) "Kekuatan ${(library.bassStrength / 10)}%" else "Nonaktif", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
-                                                }
-                                            }
-                                            DropfastSwitch(checked = library.bassBoost, onCheckedChange = { onSetBassBoost(it, library.bassStrength) })
-                                        }
-                                        if (library.bassBoost) {
-                                            DropfastSlider(value = library.bassStrength.toFloat(), onValueChange = { onSetBassBoost(true, it.toInt()) }, valueRange = 0f..1000f)
-                                        }
-                                    }
-                                    GroupDivider()
-                                    SettingsSwitchRow(Icons.Rounded.SurroundSound, "Spatial Audio", "Aktif di Headphone/BT, bass <140Hz tetap mono", library.spatialAudio, onSetSpatialAudio)
-                                    GroupDivider()
-                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("Sound Styles (10 Mode)", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
-                                        SoundStyle.entries.chunked(2).forEach { pair ->
-                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                pair.forEach { st ->
-                                                    ChipChoice(st.label, library.soundStyle == st, Modifier.weight(1f)) { onSetSoundStyle(st) }
-                                                }
-                                            }
-                                        }
-                                        Spacer(Modifier.height(2.dp))
-                                        Text("Kecepatan: ${"%.2f".format(library.soundSpeed)}x", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted)
-                                        DropfastSlider(value = library.soundSpeed, onValueChange = onSetSoundSpeed, valueRange = 0.75f..1.25f)
-                                        Text("Reverb: ${(library.soundReverb * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted)
-                                        DropfastSlider(value = library.soundReverb, onValueChange = onSetSoundReverb, valueRange = 0f..1f)
-                                    }
-                                    GroupDivider()
-                                    SettingsSwitchRow(Icons.Rounded.GraphicEq, "Lo-Fi Filter", "Low-pass hangat ala kaset", library.soundLofi, onSetSoundLofi)
-                                    GroupDivider()
-                                    SettingsSwitchRow(Icons.Rounded.SurroundSound, "8D Orbit", "Efek stereo memutar pelan", library.sound8d, onSetSound8d)
+                                    DjMixerPanel(
+                                        library = library,
+                                        onSetSoundStyle = onSetSoundStyle,
+                                        onSetSoundSpeed = onSetSoundSpeed,
+                                        onSetSoundFilter = onSetSoundFilter,
+                                        onSetSoundReverb = onSetSoundReverb,
+                                        onSetBassBoost = onSetBassBoost,
+                                        onSetSpatialAudio = onSetSpatialAudio,
+                                        onSetSoundLofi = onSetSoundLofi,
+                                        onSetSound8d = onSetSound8d
+                                    )
                                     GroupDivider()
                                     SettingsSwitchRow(Icons.AutoMirrored.Rounded.VolumeUp, "Normalisasi Volume", "Menjaga level lagu tanpa memangkas punch", library.normalizeVolume, onSetNormalize)
                                     GroupDivider()

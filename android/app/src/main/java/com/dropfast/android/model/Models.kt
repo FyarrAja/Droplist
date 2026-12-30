@@ -167,6 +167,7 @@ data class PersistedLibrary(
     val soundStyle: SoundStyle = SoundStyle.ORIGINAL,
     val soundSpeed: Float = 1.0f,
     val soundReverb: Float = 0.0f,
+    val soundFilter: Float = 1.0f,
     val soundLofi: Boolean = false,
     val sound8d: Boolean = false,
     val normalizeVolume: Boolean = true,

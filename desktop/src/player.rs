@@ -201,6 +201,10 @@ impl SoundStyle {
         }
     }
 
+    pub fn default_filter(self) -> f32 {
+        if self == Self::LoFi { 0.42 } else { 1.0 }
+    }
+
     pub fn curve_points(self) -> [f32; 7] {
         match self {
             Self::Original => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -225,6 +229,7 @@ struct SoundFx {
     bypass: bool,
     speed_pct: u32,
     reverb_pct: u32,
+    filter_pct: u32,
     lofi: bool,
     orbit_8d: bool,
 }
@@ -704,8 +709,14 @@ impl AudioDsp {
         }
         self.process(samples, rate, channels, epoch, fx.preset, fx.bass_boost, fx.spatial);
         let sr = rate.max(8000) as f64;
-        if fx.lofi {
-            let alpha = 1.0 - (-std::f64::consts::TAU * 3100.0 / sr).exp();
+        let filter_open = (fx.filter_pct.min(100) as f64) / 100.0;
+        let filter_active = fx.filter_pct < 99;
+        if fx.lofi || filter_active {
+            let mut cutoff = 900.0 * (20_000.0_f64 / 900.0).powf(filter_open);
+            if fx.lofi {
+                cutoff = cutoff.min(3100.0);
+            }
+            let alpha = 1.0 - (-std::f64::consts::TAU * cutoff / sr).exp();
             for frame in samples.chunks_exact_mut(ch) {
                 for (c, s) in frame.iter_mut().enumerate() {
                     self.lofi_lp[c][0] += alpha * (*s as f64 - self.lofi_lp[c][0]);
@@ -823,6 +834,7 @@ struct Shared {
     sound_bypass: AtomicBool,
     speed_pct: AtomicU32,
     reverb_pct: AtomicU32,
+    filter_pct_bias: AtomicU32,
     lofi_on: AtomicBool,
     orbit_8d: AtomicBool,
     fading_out: AtomicBool,
@@ -2025,6 +2037,10 @@ impl PcmSource {
                     if raw == 0 { 100 } else { raw.clamp(75, 125) }
                 },
                 reverb_pct: self.shared.reverb_pct.load(Relaxed).min(100),
+                filter_pct: {
+                    let raw = self.shared.filter_pct_bias.load(Relaxed);
+                    if raw == 0 { 100 } else { (raw - 1).min(100) }
+                },
                 lofi: self.shared.lofi_on.load(Relaxed),
                 orbit_8d: self.shared.orbit_8d.load(Relaxed),
             };
@@ -2033,6 +2049,7 @@ impl PcmSource {
                     || fx.bass_boost
                     || fx.spatial
                     || fx.reverb_pct > 0
+                    || fx.filter_pct < 99
                     || fx.lofi
                     || fx.orbit_8d
                     || fx.speed_pct != 100);
@@ -2885,6 +2902,11 @@ impl Player {
         self.shared.reverb_pct.store(pct, Relaxed);
     }
 
+    pub fn set_filter(&self, open: f32) {
+        let pct = (open.clamp(0.0, 1.0) * 100.0).round() as u32;
+        self.shared.filter_pct_bias.store(pct + 1, Relaxed);
+    }
+
     pub fn set_lofi(&self, enabled: bool) {
         self.shared.lofi_on.store(enabled, Relaxed);
     }
@@ -2900,6 +2922,7 @@ impl Player {
         self.set_spatial_audio(spatial);
         self.set_speed(speed);
         self.set_reverb(reverb);
+        self.set_filter(style.default_filter());
         self.set_lofi(lofi);
         self.set_orbit_8d(orbit);
     }
@@ -4488,11 +4511,60 @@ mod tests {
                 bypass: true,
                 speed_pct: 86,
                 reverb_pct: 50,
+                filter_pct: 40,
                 lofi: true,
                 orbit_8d: true,
             },
         );
         assert_eq!(samples, original);
+    }
+
+    #[test]
+    fn variable_low_pass_filter_attenuates_high_frequencies() {
+        let base: Vec<f32> = (0..4800)
+            .flat_map(|i| {
+                let s = 0.5 * (std::f32::consts::TAU * 6000.0 * i as f32 / 48_000.0).sin();
+                [s, s]
+            })
+            .collect();
+        let mut open = base.clone();
+        AudioDsp::default().process_fx(
+            &mut open,
+            48_000,
+            2,
+            1,
+            SoundFx {
+                preset: EqPreset::Flat,
+                bass_boost: false,
+                spatial: false,
+                bypass: false,
+                speed_pct: 100,
+                reverb_pct: 0,
+                filter_pct: 100,
+                lofi: false,
+                orbit_8d: false,
+            },
+        );
+        let mut closed = base.clone();
+        AudioDsp::default().process_fx(
+            &mut closed,
+            48_000,
+            2,
+            2,
+            SoundFx {
+                preset: EqPreset::Flat,
+                bass_boost: false,
+                spatial: false,
+                bypass: false,
+                speed_pct: 100,
+                reverb_pct: 0,
+                filter_pct: 10,
+                lofi: false,
+                orbit_8d: false,
+            },
+        );
+        let rms = |buf: &[f32]| (buf.iter().skip(400).map(|x| x * x).sum::<f32>() / (buf.len() - 400) as f32).sqrt();
+        assert!(rms(&closed) < rms(&open) * 0.45);
     }
 
     #[test]
@@ -4516,6 +4588,7 @@ mod tests {
                 bypass: false,
                 speed_pct: 86,
                 reverb_pct: 45,
+                filter_pct: 70,
                 lofi: true,
                 orbit_8d: true,
             },
@@ -4536,6 +4609,7 @@ mod tests {
                 bypass: false,
                 speed_pct: 124,
                 reverb_pct: 0,
+                filter_pct: 100,
                 lofi: false,
                 orbit_8d: false,
             },

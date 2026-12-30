@@ -106,6 +106,14 @@ pub struct ListenSession {
     pub host_token: Option<String>,
     pub state: Option<RoomState>,
     pub status: String,
+    pub sync_status: String,
+    pub synced_video_id: String,
+    pub pending_seek_ms: Option<u64>,
+    pub received_at: Option<std::time::Instant>,
+    pub last_host_push: Option<std::time::Instant>,
+    pub last_seek_sync: Option<std::time::Instant>,
+    pub last_pushed_video: String,
+    pub last_pushed_playing: Option<bool>,
     pub busy: bool,
 }
 
@@ -134,6 +142,14 @@ impl ListenSession {
             host_token: None,
             state: None,
             status: "Connected to the secure online relay. Share the room code with friends anywhere.".to_owned(),
+            sync_status: "Ready".to_owned(),
+            synced_video_id: String::new(),
+            pending_seek_ms: None,
+            received_at: None,
+            last_host_push: None,
+            last_seek_sync: None,
+            last_pushed_video: String::new(),
+            last_pushed_playing: None,
             busy: false,
         }
     }
@@ -664,6 +680,35 @@ fn handle_request(rooms: &Arc<Mutex<HashMap<String, StoredRoom>>>, mut stream: T
                     room.playing = false;
                     room.updated_at = now_ms();
                 }
+                "seek" => {
+                    room.position_ms = body.get("positionMs").and_then(|v| v.as_u64()).unwrap_or(0);
+                    room.updated_at = now_ms();
+                }
+                "set_track" => {
+                    let Some(t) = body.get("track") else {
+                        write_json(&mut stream, 400, json!({ "error": "Missing track" }));
+                        return;
+                    };
+                    let video_id = clean_text(t.get("videoId").and_then(|v| v.as_str()).unwrap_or(""), 32, "");
+                    let title = clean_text(t.get("title").and_then(|v| v.as_str()).unwrap_or(""), 120, "");
+                    if video_id.is_empty() || title.is_empty() {
+                        write_json(&mut stream, 400, json!({ "error": "Invalid track" }));
+                        return;
+                    }
+                    let fallback_host = room.members.iter().find(|m| m.is_host).map_or("Host", |m| m.name.as_str()).to_owned();
+                    room.now_playing = Some(RoomTrack {
+                        video_id,
+                        title,
+                        artist: clean_text(t.get("artist").and_then(|v| v.as_str()).unwrap_or(""), 120, ""),
+                        thumb: clean_avatar(t.get("thumb").and_then(|v| v.as_str()).unwrap_or("")),
+                        duration_ms: t.get("durationMs").and_then(|v| v.as_u64()).unwrap_or(0),
+                        requested_by: clean_text(t.get("requestedBy").and_then(|v| v.as_str()).unwrap_or(&fallback_host), 40, &fallback_host),
+                    });
+                    room.position_ms = 0;
+                    room.playing = true;
+                    room.skip_votes.clear();
+                    room.updated_at = now_ms();
+                }
                 "next" => room.advance(),
                 _ => {
                     write_json(&mut stream, 400, json!({ "error": "Unknown control action" }));
@@ -835,7 +880,7 @@ mod tests {
         let port = spawn_server("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{port}");
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(3)).build();
-        let (host_id, _, host_mt, created, used_url, _) = create_room(&agent, &url, "Malam di Teras", "Raka", "https://example.com/raka.png").unwrap();
+        let (host_id, host_token, host_mt, created, used_url, _) = create_room(&agent, &url, "Malam di Teras", "Raka", "https://example.com/raka.png").unwrap();
         assert_eq!(used_url, url);
         assert_eq!(created.members[0].avatar, "https://example.com/raka.png");
         let (nid, nmt, joined_state) = join_room(&agent, &url, &created.code, "Nayla", "javascript:alert(1)").unwrap();
@@ -843,6 +888,23 @@ mod tests {
         assert!(!host_mt.is_empty() && !nmt.is_empty());
         assert!(joined_state.members[1].avatar.is_empty());
         assert!(post_action(&agent, &url, &created.code, "chat", json!({ "memberId": nid, "memberToken": "bad", "text": "Spoof" })).is_err());
+        let s = post_action(
+            &agent,
+            &url,
+            &created.code,
+            "control",
+            json!({ "hostToken": host_token, "action": "set_track", "track": { "videoId": "v0", "title": "Intro", "artist": "Host", "thumb": "https://example.com/a.jpg" } }),
+        )
+        .unwrap();
+        assert_eq!(s.now_playing.as_ref().unwrap().video_id, "v0");
+        assert!(s.playing);
+        let s = post_action(&agent, &url, &created.code, "control", json!({ "hostToken": host_token, "action": "seek", "positionMs": 42_000 })).unwrap();
+        assert!(s.position_ms >= 42_000);
+        let s = post_action(&agent, &url, &created.code, "control", json!({ "hostToken": host_token, "action": "pause", "positionMs": 45_000 })).unwrap();
+        assert!(!s.playing);
+        assert_eq!(s.position_ms, 45_000);
+        let s = post_action(&agent, &url, &created.code, "control", json!({ "hostToken": host_token, "action": "next" })).unwrap();
+        assert!(s.now_playing.is_none());
         let s = post_action(
             &agent,
             &url,
