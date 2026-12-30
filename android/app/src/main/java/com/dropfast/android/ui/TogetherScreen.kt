@@ -724,16 +724,23 @@ fun TogetherScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             listOf("heart", "fire", "star", "music", "sparkle").forEach { kind ->
-                                val count = activeRoom.reactions.count { it.kind == kind }
+                                val matching = activeRoom.reactions.filter { it.kind == kind }
+                                val count = matching.map { it.memberId.ifBlank { it.memberName } }.distinct().size
+                                val mine = !memberId.isNullOrBlank() && matching.any { it.memberId == memberId }
                                 Box(modifier = Modifier.size(36.dp)) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .softGlass(CircleShape, tintColor = Color(0x32FFFFFF))
+                                            .softGlass(CircleShape, tintColor = if (mine) DropfastColors.Accent.copy(alpha = 0.24f) else Color(0x32FFFFFF))
                                             .clickable { sendMemberAction("react") { put("kind", kind) } },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(reactionIcon(kind), kind, tint = if (count > 0) Color(0xFF6CC0FF) else DropfastColors.Muted, modifier = Modifier.size(16.dp))
+                                        Icon(
+                                            reactionIcon(kind),
+                                            kind,
+                                            tint = if (mine || count > 0) DropfastColors.Accent else DropfastColors.Muted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                     if (count > 0) {
                                         Box(

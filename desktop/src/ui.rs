@@ -11722,12 +11722,26 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                                     .filter(|dt| *dt >= 0.0 && *dt < 1.5);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
+                                    let my_id = app.listen.member_id.as_deref();
                                     for kind in ["heart", "fire", "star", "music", "sparkle"] {
-                                        let count = room.reactions.iter().filter(|r| r.kind == kind).count();
+                                        let mut reactors = std::collections::HashSet::new();
+                                        let mut mine = false;
+                                        for r in room.reactions.iter().filter(|r| r.kind == kind) {
+                                            let key = if r.member_id.is_empty() { r.member_name.as_str() } else { r.member_id.as_str() };
+                                            reactors.insert(key);
+                                            if let Some(me) = my_id
+                                                && r.member_id == me
+                                            {
+                                                mine = true;
+                                            }
+                                        }
+                                        let count = reactors.len();
                                         let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                                         let hv = hover_of(ui, &rresp);
-                                        let active_col = if count > 0 || hv > 0.2 { accent } else { MUTED };
-                                        ui.painter().circle(rr.center(), 16.0, pill_fill.lerp_to_gamma(Color32::WHITE, 0.08 * hv), Stroke::new(1.0_f32, veil(0.18 + 0.12 * hv)));
+                                        let active_col = if mine || count > 0 || hv > 0.2 { accent } else { MUTED };
+                                        let rim_col = if mine { accent.gamma_multiply(0.75) } else { veil(0.18 + 0.12 * hv) };
+                                        let fill_col = if mine { accent.gamma_multiply(0.20) } else { pill_fill.lerp_to_gamma(Color32::WHITE, 0.08 * hv) };
+                                        ui.painter().circle(rr.center(), 16.0, fill_col, Stroke::new(1.0_f32, rim_col));
                                         ui.painter().text(rr.center(), Align2::CENTER_CENTER, reaction_icon(kind), glyph(14.5), active_col);
                                         if count > 0 {
                                             let badge = pos2(rr.right() - 4.0, rr.top() + 5.0);

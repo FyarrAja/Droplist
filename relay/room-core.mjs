@@ -172,6 +172,7 @@ function advanceTrack(room) {
   room.positionMs = 0;
   room.playing = Boolean(next);
   room.skipVotes = [];
+  room.reactions = [];
   room.updatedAt = Date.now();
 }
 
@@ -203,6 +204,7 @@ export function applyRoomAction(room, action, body = {}) {
       delete room.memberTokens[member.id];
       delete room.rateBuckets?.[member.id];
       room.skipVotes = room.skipVotes.filter((v) => v !== member.id);
+      room.reactions = room.reactions.filter((r) => r.memberId !== member.id && (r.memberId || r.memberName !== removed.name));
       if (removed.isHost && room.members.length > 0) {
         room.members[0].isHost = true;
         room.hostId = room.members[0].id;
@@ -239,6 +241,7 @@ export function applyRoomAction(room, action, body = {}) {
         room.positionMs = 0;
         room.playing = true;
         room.skipVotes = [];
+        room.reactions = [];
         room.updatedAt = now;
       } else {
         return { ok: false, status: 400, error: "Unknown control action" };
@@ -313,8 +316,17 @@ export function applyRoomAction(room, action, body = {}) {
       if (!checkRate(room, member.id, now)) return { ok: false, status: 429, error: "Reacting too fast" };
       const kind = cleanText(body.kind, 16).toLowerCase();
       if (!ALLOWED_REACTIONS.has(kind)) return { ok: false, status: 400, error: "Unsupported reaction" };
-      room.reactions.push({ id: makeId("r"), memberName: member.name, kind, at: now });
-      if (room.reactions.length > MAX_REACTIONS) room.reactions.splice(0, room.reactions.length - MAX_REACTIONS);
+      const existingIdx = room.reactions.findIndex(
+        (r) => r.kind === kind && (r.memberId === member.id || (!r.memberId && r.memberName === member.name)),
+      );
+      if (existingIdx >= 0) {
+        room.reactions = room.reactions.filter(
+          (r) => !(r.kind === kind && (r.memberId === member.id || (!r.memberId && r.memberName === member.name))),
+        );
+      } else {
+        room.reactions.push({ id: makeId("r"), memberId: member.id, memberName: member.name, kind, at: now });
+        if (room.reactions.length > MAX_REACTIONS) room.reactions.splice(0, room.reactions.length - MAX_REACTIONS);
+      }
       room.updatedAt = now;
       room.revision += 1;
       return { ok: true, status: 200, payload: { state: publicState(room) } };

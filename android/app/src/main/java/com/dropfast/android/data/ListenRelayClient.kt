@@ -82,6 +82,7 @@ data class RoomChat(
 @Serializable
 data class RoomReaction(
     val id: String = "",
+    val memberId: String = "",
     val memberName: String = "",
     val kind: String = ""
 )

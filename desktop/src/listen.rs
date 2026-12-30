@@ -61,6 +61,8 @@ pub struct RoomChat {
 #[serde(rename_all = "camelCase")]
 pub struct RoomReaction {
     pub id: String,
+    #[serde(default)]
+    pub member_id: String,
     pub member_name: String,
     pub kind: String,
 }
@@ -531,6 +533,7 @@ fn handle_request(rooms: &Arc<Mutex<HashMap<String, StoredRoom>>>, mut stream: T
                 room.member_tokens.remove(&removed.id);
                 room.rate_buckets.remove(&removed.id);
                 room.skip_votes.retain(|v| v != &removed.id);
+                room.reactions.retain(|r| r.member_id != removed.id && (!r.member_id.is_empty() || r.member_name != removed.name));
                 if removed.is_host && !room.members.is_empty() {
                     room.members[0].is_host = true;
                     room.host_id = room.members[0].id.clone();
@@ -643,14 +646,24 @@ fn handle_request(rooms: &Arc<Mutex<HashMap<String, StoredRoom>>>, mut stream: T
                 write_json(&mut stream, 400, json!({ "error": "Unsupported reaction" }));
                 return;
             }
-            room.reactions.push(RoomReaction {
-                id: make_id("r"),
-                member_name: member.name,
-                kind,
-            });
-            if room.reactions.len() > MAX_REACTIONS {
-                let drain = room.reactions.len() - MAX_REACTIONS;
-                room.reactions.drain(0..drain);
+            let exists = room
+                .reactions
+                .iter()
+                .any(|r| r.kind == kind && (r.member_id == member.id || (r.member_id.is_empty() && r.member_name == member.name)));
+            if exists {
+                room.reactions
+                    .retain(|r| !(r.kind == kind && (r.member_id == member.id || (r.member_id.is_empty() && r.member_name == member.name))));
+            } else {
+                room.reactions.push(RoomReaction {
+                    id: make_id("r"),
+                    member_id: member.id,
+                    member_name: member.name,
+                    kind,
+                });
+                if room.reactions.len() > MAX_REACTIONS {
+                    let drain = room.reactions.len() - MAX_REACTIONS;
+                    room.reactions.drain(0..drain);
+                }
             }
             room.revision += 1;
             write_json(&mut stream, 200, json!({ "state": room.public() }));
@@ -917,6 +930,10 @@ mod tests {
         let _ = post_action(&agent, &url, &created.code, "react", json!({ "memberId": nid, "memberToken": nmt, "kind": "star" })).unwrap();
         let s = post_action(&agent, &url, &created.code, "react", json!({ "memberId": nid, "memberToken": nmt, "kind": "sparkle" })).unwrap();
         assert_eq!(s.reactions.len(), 2);
+        let s = post_action(&agent, &url, &created.code, "react", json!({ "memberId": nid, "memberToken": nmt, "kind": "star" })).unwrap();
+        assert_eq!(s.reactions.iter().filter(|r| r.kind == "star").count(), 0);
+        let s = post_action(&agent, &url, &created.code, "react", json!({ "memberId": nid, "memberToken": nmt, "kind": "star" })).unwrap();
+        assert_eq!(s.reactions.iter().filter(|r| r.kind == "star").count(), 1);
         let s = post_action(&agent, &url, &created.code, "vote-skip", json!({ "memberId": nid, "memberToken": nmt })).unwrap();
         assert!(s.now_playing.is_none());
     }

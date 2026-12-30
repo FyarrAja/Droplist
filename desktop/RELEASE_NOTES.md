@@ -1,9 +1,4 @@
-- **Unlimited Playlist Sync, Import & Export (Desktop & Android)**:
-  - Removed all artificial caps on M3U8/CSV parsing (was `60`), link syncing (was `35`/`50`), Android file import (was `15`), Android `browse()` (was 1 page / ~100 tracks), Android `likedFromAccount()` (was 5 pages), and small collection caps in Android storage
-  - Added full **Deezer API pagination** (`?limit=100` following `next` until completion) and **unlimited YouTube Music continuation** on Android
-  - **Instant Direct Video ID Import**: `.m3u8` / `.csv` files containing YouTube/YouTube Music URLs (including Dropfast exports) import **400+ songs in under 1 second** with zero search requests and 100% accuracy
-  - **Desktop Local File Import Upgraded**: local `.m3u`/`.m3u8`/`.csv` files now resolve and load **all songs directly into your queue** instead of only adding 12 terms to search history
-  - **Live Progress & Progressive Playback**: tracks load in batches with real-time `done/total (matched)` status and 1× retry on transient search errors
-  - Raised HTTP playlist fetch limit from `2 MB` to `32 MB` and switched deduplication to `O(N)` `HashSet`
-  - Raised recent history capacity to `500` on both Desktop and Android
-  - Note: Spotify's public embed page itself serves ~100 tracks max; for 400+ track Spotify playlists, export `.csv` (e.g. Exportify / TuneMyMusic) and import it with zero limit
+- **Fixed Listen Together Reaction Stacking (Relay, Desktop & Android)**:
+  - Reactions are now **1 unique active reaction per member per emoji** (click/tap again to toggle off) instead of stacking infinitely from spam clicks
+  - Server-authoritative toggle and cleanup on leave/track change in both the Cloudflare Relay (`dropfast-relay`) and Desktop LAN host
+  - Client-side unique-member deduplication and active highlight for your own reactions on both Desktop and Android

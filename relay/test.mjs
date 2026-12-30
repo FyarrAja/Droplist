@@ -51,6 +51,10 @@ assert.equal(react.ok, true);
 assert.equal(applyRoomAction(room, "react", { memberId: naylaId, memberToken: naylaToken, kind: "star" }).ok, true);
 assert.equal(applyRoomAction(room, "react", { memberId: naylaId, memberToken: naylaToken, kind: "sparkle" }).ok, true);
 assert.equal(publicState(room).reactions.length, 3);
+assert.equal(applyRoomAction(room, "react", { memberId: naylaId, memberToken: naylaToken, kind: "heart" }).ok, true);
+assert.equal(publicState(room).reactions.filter((r) => r.kind === "heart").length, 0);
+assert.equal(applyRoomAction(room, "react", { memberId: naylaId, memberToken: naylaToken, kind: "heart" }).ok, true);
+assert.equal(publicState(room).reactions.filter((r) => r.kind === "heart").length, 1);
 
 const badCtrl = applyRoomAction(room, "control", { hostToken: "wrong", action: "pause" });
 assert.equal(badCtrl.ok, false);

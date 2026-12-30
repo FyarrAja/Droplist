@@ -97,9 +97,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Tanpa limit playlist sync/impor/ekspor: hapus batas 15/35/50/60 lagu, browse & liked YT Music ikut continuation penuh, plus pagination Deezer API (?limit=100)",
-    "Impor instan < 1 detik untuk file .m3u8/.csv ber-URL YouTube (termasuk hasil ekspor Dropfast) tanpa pencarian ulang + live progress & batch antrean bertahap",
-    "Batas file link naik ke 32 MB, koleksi/antrean tersimpan tanpa potongan kecil, dan riwayat diperluas ke 500 lagu"
+    "Fix stack reaksi di Dengar Bareng: 1 member kini hanya bisa memberi 1 reaksi aktif per ikon (ketuk lagi untuk batal/toggle) di Relay, Desktop, dan Android",
+    "Tampilan reaksi unik per member dengan sorotan aksen untuk reaksi milik sendiri",
+    "Tanpa limit playlist sync/impor/ekspor tetap aktif dari v1.1.15"
 )
 
 @Composable
