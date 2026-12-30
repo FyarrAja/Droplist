@@ -24,7 +24,9 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.dropfast.android.DropfastApp
 import com.dropfast.android.MainActivity
+import com.dropfast.android.data.mashupCarveBands
 import com.dropfast.android.model.EqPreset
+import com.dropfast.android.model.MashupBlendMode
 
 class DropfastPlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
@@ -32,6 +34,9 @@ class DropfastPlaybackService : MediaSessionService() {
     private var httpFactory: DefaultHttpDataSource.Factory? = null
     private var mediaSession: MediaSession? = null
     private val dsp = DropfastDspProcessor()
+    private val dspB = DropfastDspProcessor()
+    private var activeMashupMode: MashupBlendMode? = null
+    private var activeMashupSpeedA: Float = 1.0f
     private var audioManager: AudioManager? = null
 
     private val deviceCallback = object : AudioDeviceCallback() {
@@ -145,6 +150,42 @@ class DropfastPlaybackService : MediaSessionService() {
         val lib = app.store.state.value
         val speaker = detectSpeakerRoute()
         isSpeakerRoute = speaker
+        val mashMode = activeMashupMode
+        if (mashMode != null) {
+            val (carveA, filterA) = mashupCarveBands(mashMode, isDeckA = true)
+            val (carveB, filterB) = mashupCarveBands(mashMode, isDeckA = false)
+            dsp.updateConfig(
+                bandsDb = carveA,
+                preampDb = -0.8f,
+                bassBoost = false,
+                bassStrength = 0,
+                spatialAudio = false,
+                autoAdaptive = false,
+                speakerOutput = speaker,
+                reverbWet = 0f,
+                filterOpen = filterA,
+                lofiEnabled = false,
+                orbit8dEnabled = false,
+                bypass = false
+            )
+            dspB.updateConfig(
+                bandsDb = carveB,
+                preampDb = -0.8f,
+                bassBoost = false,
+                bassStrength = 0,
+                spatialAudio = false,
+                autoAdaptive = false,
+                speakerOutput = speaker,
+                reverbWet = 0f,
+                filterOpen = filterB,
+                lofiEnabled = false,
+                orbit8dEnabled = false,
+                bypass = false
+            )
+            val sA = activeMashupSpeedA.coerceIn(0.80f, 1.25f)
+            player?.playbackParameters = PlaybackParameters(sA, sA)
+            return
+        }
         dsp.updateConfig(
             bandsDb = lib.resolvedBands7(),
             preampDb = lib.eqPreset.preampDb,
@@ -164,14 +205,27 @@ class DropfastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    fun startDeckB(url: String, initialVol: Float, startPosMs: Long = 0L) {
+    fun startDeckB(url: String, initialVol: Float, startPosMs: Long = 0L, speed: Float = 1.0f, mashupMode: MashupBlendMode? = null, speedA: Float = 1.0f) {
         stopDeckB()
         val factory = httpFactory ?: return
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        val exoB = ExoPlayer.Builder(this)
+        val renderersB = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(true)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(dspB))
+                    .build()
+            }
+        }
+        val exoB = ExoPlayer.Builder(this, renderersB)
             .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
             .setAudioAttributes(audioAttrs, false)
             .build()
@@ -179,10 +233,37 @@ class DropfastPlaybackService : MediaSessionService() {
         if (startPosMs > 0L) {
             exoB.seekTo(startPosMs)
         }
+        val sB = speed.coerceIn(0.80f, 1.25f)
+        exoB.playbackParameters = PlaybackParameters(sB, sB)
         exoB.volume = initialVol.coerceIn(0f, 1f)
         exoB.prepare()
         exoB.play()
         mixPlayer = exoB
+        if (mashupMode != null) {
+            activeMashupMode = mashupMode
+            activeMashupSpeedA = speedA.coerceIn(0.80f, 1.25f)
+            applyAudioEffects()
+        }
+    }
+
+    fun updateMashup(volA: Float, volB: Float, speedA: Float, speedB: Float, mode: MashupBlendMode) {
+        player?.volume = volA.coerceIn(0f, 1f)
+        mixPlayer?.volume = volB.coerceIn(0f, 1f)
+        val sA = speedA.coerceIn(0.80f, 1.25f)
+        val sB = speedB.coerceIn(0.80f, 1.25f)
+        player?.playbackParameters = PlaybackParameters(sA, sA)
+        mixPlayer?.playbackParameters = PlaybackParameters(sB, sB)
+        activeMashupSpeedA = sA
+        if (activeMashupMode != mode) {
+            activeMashupMode = mode
+            applyAudioEffects()
+        }
+    }
+
+    fun setMashupPaused(paused: Boolean) {
+        mixPlayer?.let { b ->
+            if (paused) b.pause() else b.play()
+        }
     }
 
     fun setMixVolumes(volA: Float, volB: Float, transitionFilterOpen: Float = 1f) {
@@ -194,12 +275,18 @@ class DropfastPlaybackService : MediaSessionService() {
     fun getDeckBPositionMs(): Long = mixPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
     fun stopDeckB() {
+        val hadMashup = activeMashupMode != null
+        activeMashupMode = null
+        activeMashupSpeedA = 1.0f
         mixPlayer?.run {
             stop()
             release()
         }
         mixPlayer = null
         dsp.setTransitionFilter(1f)
+        if (hadMashup) {
+            applyAudioEffects()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession

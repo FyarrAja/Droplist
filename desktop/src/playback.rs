@@ -1,6 +1,7 @@
 use crate::app::{Action, Repeat, Saved};
 use crate::player::Player;
 use crate::ytm::{Client, Item};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{Receiver, Sender};
@@ -1167,6 +1168,111 @@ pub fn plan_smart_mix(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MashupBlendMode {
+    #[default]
+    AVocalBBass,
+    Balanced,
+    BVocalABass,
+}
+
+impl MashupBlendMode {
+    pub const ALL: [Self; 3] = [Self::AVocalBBass, Self::Balanced, Self::BVocalABass];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AVocalBBass => "Vocal A · Bass B",
+            Self::Balanced => "Balanced",
+            Self::BVocalABass => "Vocal B · Bass A",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMashup {
+    pub id: String,
+    pub title: String,
+    pub track_a: Item,
+    pub track_b: Item,
+    pub offset_a_secs: u16,
+    pub offset_b_secs: u16,
+    pub speed_a: f32,
+    pub speed_b: f32,
+    pub balance: f32,
+    pub blend_mode: MashupBlendMode,
+}
+
+impl Default for SavedMashup {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: String::new(),
+            track_a: Item::default(),
+            track_b: Item::default(),
+            offset_a_secs: 0,
+            offset_b_secs: 0,
+            speed_a: 1.0,
+            speed_b: 1.0,
+            balance: 0.5,
+            blend_mode: MashupBlendMode::AVocalBBass,
+        }
+    }
+}
+
+pub fn mashup_carve_bands(mode: MashupBlendMode, is_deck_a: bool) -> ([f32; 7], f32) {
+    match mode {
+        MashupBlendMode::Balanced => {
+            if is_deck_a {
+                ([0.0; 7], 1.0)
+            } else {
+                ([-3.5, -2.0, -0.5, 0.0, 0.0, 0.0, 0.0], 0.92)
+            }
+        }
+        MashupBlendMode::AVocalBBass => {
+            if is_deck_a {
+                ([-9.0, -7.0, -2.0, 1.0, 1.6, 1.2, 0.8], 1.0)
+            } else {
+                ([2.2, 1.2, 0.0, -4.5, -5.5, -2.5, -2.0], 0.62)
+            }
+        }
+        MashupBlendMode::BVocalABass => {
+            if is_deck_a {
+                ([2.2, 1.2, 0.0, -4.5, -5.5, -2.5, -2.0], 0.62)
+            } else {
+                ([-9.0, -7.0, -2.0, 1.0, 1.6, 1.2, 0.8], 1.0)
+            }
+        }
+    }
+}
+
+pub fn suggest_mashup_settings(track_a: &Item, track_b: &Item) -> SavedMashup {
+    let va = detect_track_vibe(track_a);
+    let vb = detect_track_vibe(track_b);
+    let mode = match (va, vb) {
+        (TrackVibe::Vocal, TrackVibe::Club) => MashupBlendMode::AVocalBBass,
+        (TrackVibe::HipHop, TrackVibe::Club | TrackVibe::Chill) => MashupBlendMode::AVocalBBass,
+        (TrackVibe::Club, TrackVibe::Vocal) => MashupBlendMode::BVocalABass,
+        (TrackVibe::Club | TrackVibe::Chill, TrackVibe::HipHop) => MashupBlendMode::BVocalABass,
+        _ => MashupBlendMode::Balanced,
+    };
+    let da = parse_duration_secs(&track_a.duration);
+    let db = parse_duration_secs(&track_b.duration);
+    let short = |s: &str| s.split(" (").next().unwrap_or(s).split(" feat").next().unwrap_or(s).chars().take(18).collect::<String>().trim().to_owned();
+    SavedMashup {
+        id: format!("{}__{}", track_a.video_id, track_b.video_id),
+        title: format!("{} × {}", short(&track_a.title), short(&track_b.title)),
+        track_a: track_a.clone(),
+        track_b: track_b.clone(),
+        offset_a_secs: if da >= 200 { 10 } else { 0 },
+        offset_b_secs: if db >= 200 { 10 } else { 0 },
+        speed_a: 1.0,
+        speed_b: 1.0,
+        balance: 0.5,
+        blend_mode: mode,
+    }
+}
+
 pub fn recommend_mix_targets(from: Option<&Item>, pool: &[Item], max_count: usize) -> Vec<(Item, &'static str)> {
     let cur_id = from.map_or("", |it| it.video_id.as_str());
     let mut unique: Vec<Item> = Vec::new();
@@ -1868,6 +1974,30 @@ mod tests {
         assert_eq!(p_custom.outro_offset_secs, 4);
         let recs = recommend_mix_targets(Some(&club_a), &[lofi, club_b.clone(), rap], 8);
         assert_eq!(recs[0].0.video_id, club_b.video_id);
+    }
+
+    #[test]
+    fn mashup_preset_and_carving_separate_vocal_and_bass() {
+        let mk = |id: &str, title: &str, artist: &str, dur: &str| Item {
+            video_id: id.to_owned(),
+            title: title.to_owned(),
+            subtitle: artist.to_owned(),
+            duration: dur.to_owned(),
+            ..Item::default()
+        };
+        let vocal = mk("a1", "All Night", "Beyonce", "5:22");
+        let club = mk("b1", "Tyrant Remix", "DJ X", "3:40");
+        let preset = suggest_mashup_settings(&vocal, &club);
+        assert_eq!(preset.blend_mode, MashupBlendMode::AVocalBBass);
+        assert_eq!(preset.offset_a_secs, 10);
+        assert_eq!(preset.offset_b_secs, 10);
+        assert!(preset.title.contains('×'));
+        let (ba, _) = mashup_carve_bands(MashupBlendMode::AVocalBBass, true);
+        let (bb, fb) = mashup_carve_bands(MashupBlendMode::AVocalBBass, false);
+        assert!(ba[0] < -5.0);
+        assert!(bb[0] > 0.0);
+        assert!(bb[4] < -3.0);
+        assert!(fb < 0.8);
     }
 
     #[test]

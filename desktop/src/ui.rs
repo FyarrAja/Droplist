@@ -4436,9 +4436,15 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let displayed_outro = cur_rule.map_or(app.saved.mix_outro_offset_secs, |r| r.outro_offset_secs);
 
     let rules_h = if app.saved.mix_rules.is_empty() { 0.0 } else { 28.0 };
+    let mash_saved_h = if app.saved.saved_mashups.is_empty() { 0.0 } else { 28.0 };
     let picker_row_count = picker_rows.len().min(4);
     let picker_h = if picker_row_count == 0 { 22.0 } else { picker_row_count as f32 * 26.0 + 4.0 };
-    let mix_card_h = 182.0 + picker_h + rules_h;
+    let tab_body_h = if app.mix_tab == 0 {
+        244.0 + mash_saved_h
+    } else {
+        70.0 + rules_h
+    };
+    let mix_card_h = 134.0 + picker_h + tab_body_h + 12.0;
     let curve_h = 152.0;
     let sliders_h = 6.0 * 36.0;
     let pads_h = 84.0;
@@ -4451,6 +4457,10 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let (top_row, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
         let top_note = if app.sound_bypass {
             "A/B bypass active: dry original audio".to_owned()
+        } else if let Some(m) = &app.mashup_active {
+            format!("Live Mashup: {} ({})", m.title, m.blend_mode.label())
+        } else if app.mix_tab == 0 {
+            "Layer 2 songs together at once (like A × B overlapped remix)".to_owned()
         } else if let Some(plan) = &active_plan {
             plan.reason.clone()
         } else {
@@ -4462,7 +4472,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             Align2::LEFT_CENTER,
             &top_note,
             medium(12.0),
-            if app.sound_bypass { accent } else { MUTED },
+            if app.sound_bypass || app.mashup_active.is_some() { accent } else { MUTED },
             width - 280.0,
         );
         let auto_rect = Rect::from_min_size(pos2(top_row.right() - 266.0, top_row.center().y - 14.0), vec2(118.0, 28.0));
@@ -4509,8 +4519,19 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let mrect = mslot.shrink2(vec2(10.0, 0.0));
         ui.painter().rect(mrect, 16.0, glass(255, 255, 255, 10), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
         let half_w = (mrect.width() - 32.0) * 0.5;
-        let deck_a = Rect::from_min_size(pos2(mrect.left() + 12.0, mrect.top() + 12.0), vec2(half_w, 46.0));
-        let deck_b = Rect::from_min_size(pos2(deck_a.right() + 8.0, mrect.top() + 12.0), vec2(half_w, 46.0));
+        let tab_y = mrect.top() + 12.0;
+        for (idx, lbl) in [(0u8, "Mashup (2 in 1)"), (1u8, "Auto Transition")] {
+            let tr = Rect::from_min_size(pos2(mrect.left() + 12.0 + idx as f32 * (half_w + 8.0), tab_y), vec2(half_w, 26.0));
+            let tresp = ui.interact(tr, Id::new(("mix-tab", idx)), Sense::click());
+            let active = app.mix_tab == idx;
+            ui.painter().rect(tr, 13.0, if active { accent } else { veil(0.08) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.14) }), StrokeKind::Inside);
+            ui.painter().text(tr.center(), Align2::CENTER_CENTER, lbl, if active { bold(11.0) } else { medium(11.0) }, if active { ON_ACCENT } else { TEXT });
+            if tresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                out.push(Action::SetMixTab(idx));
+            }
+        }
+        let deck_a = Rect::from_min_size(pos2(mrect.left() + 12.0, tab_y + 34.0), vec2(half_w, 46.0));
+        let deck_b = Rect::from_min_size(pos2(deck_a.right() + 8.0, tab_y + 34.0), vec2(half_w, 46.0));
         let vibe_a = cur_item.map_or("-", |it| crate::playback::detect_track_vibe(it).label());
         ui.painter().rect(deck_a, 10.0, glass(255, 255, 255, 10), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
         label(ui, pos2(deck_a.left() + 10.0, deck_a.top() + 13.0), Align2::LEFT_CENTER, &format!("DECK A · {vibe_a}"), bold(9.0), accent, half_w - 20.0);
@@ -4585,6 +4606,126 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             py += 4.0;
         }
 
+        if app.mix_tab == 0 {
+            let mode_y = py + 4.0;
+            let mw3 = (mrect.width() - 24.0 - 12.0) / 3.0;
+            for (i, mode) in crate::playback::MashupBlendMode::ALL.into_iter().enumerate() {
+                let mr = Rect::from_min_size(pos2(mrect.left() + 12.0 + i as f32 * (mw3 + 6.0), mode_y), vec2(mw3, 26.0));
+                let resp = ui.interact(mr, Id::new(("mash-mode", mode.label())), Sense::click());
+                let active = app.mashup_mode == mode;
+                ui.painter().rect(mr, 13.0, if active { accent } else { veil(0.08) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.14) }), StrokeKind::Inside);
+                ui.painter().text(mr.center(), Align2::CENTER_CENTER, mode.label(), if active { bold(10.5) } else { medium(10.5) }, if active { ON_ACCENT } else { TEXT });
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    out.push(Action::SetMashupMode(mode));
+                }
+            }
+            let fmt_sec = |s: u16| if s == 0 { "Start (0s)".to_owned() } else { format!("{}:{:02}", s / 60, s % 60) };
+            let msl: [(&str, String, f32, f32, f32, f32); 5] = [
+                ("Balance A ↔ B", format!("{:.0}% A · {:.0}% B", (1.0 - app.mashup_balance) * 100.0, app.mashup_balance * 100.0), app.mashup_balance, 0.0, 1.0, 0.5),
+                ("Start Deck A (Best Part)", fmt_sec(app.mashup_offset_a), app.mashup_offset_a as f32, 0.0, 180.0, 0.0),
+                ("Start Deck B (Best Part)", fmt_sec(app.mashup_offset_b), app.mashup_offset_b as f32, 0.0, 180.0, 0.0),
+                ("Tempo Deck A", format!("{:.2}x", app.mashup_speed_a), app.mashup_speed_a, 0.80, 1.25, 1.0),
+                ("Tempo Deck B", format!("{:.2}x", app.mashup_speed_b), app.mashup_speed_b, 0.80, 1.25, 1.0),
+            ];
+            let mut sy = mode_y + 32.0;
+            for (idx, (lbl, readout, val, mn, mx, def)) in msl.into_iter().enumerate() {
+                let r = Rect::from_min_size(pos2(mrect.left() + 12.0, sy), vec2(mrect.width() - 24.0, 34.0));
+                if let Some(next) = compact_mix_slider(ui, r, Id::new(("mash-sl", lbl)), lbl, &readout, val, mn, mx, def, accent) {
+                    match idx {
+                        0 => out.push(Action::SetMashupBalance(next)),
+                        1 => out.push(Action::SetMashupOffsetA(next.round() as u16)),
+                        2 => out.push(Action::SetMashupOffsetB(next.round() as u16)),
+                        3 => out.push(Action::SetMashupSpeedA(next)),
+                        _ => out.push(Action::SetMashupSpeedB(next)),
+                    }
+                }
+                sy += 34.0;
+            }
+            let btn_y = sy + 6.0;
+            let mash_on = app.mashup_active.is_some();
+            let can_pair = cur_item.is_some() && selected_b.is_some();
+            let extra_w = if can_pair { 72.0 + 6.0 + 88.0 + 6.0 } else { 0.0 };
+            let play_w = mrect.width() - 24.0 - extra_w;
+            let play_r = Rect::from_min_size(pos2(mrect.left() + 12.0, btn_y), vec2(play_w, 32.0));
+            let presp = ui.interact(play_r, Id::new("mash-play-btn"), Sense::click());
+            ui.painter().rect_filled(play_r, 16.0, if mash_on { rgb(0xE06B6B) } else { accent });
+            ui.painter().text(play_r.center(), Align2::CENTER_CENTER, if mash_on { "Stop Mashup" } else { "Play A × B Merged" }, bold(12.0), if mash_on { TEXT } else { ON_ACCENT });
+            if presp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if mash_on {
+                    out.push(Action::MashupStop);
+                } else if let (Some(a), Some(b)) = (cur_item, selected_b.clone()) {
+                    let short = |s: &str| s.split(" (").next().unwrap_or(s).chars().take(18).collect::<String>().trim().to_owned();
+                    out.push(Action::MashupStart(crate::playback::SavedMashup {
+                        id: format!("{}__{}", a.video_id, b.video_id),
+                        title: format!("{} × {}", short(&a.title), short(&b.title)),
+                        track_a: a.clone(),
+                        track_b: b,
+                        offset_a_secs: app.mashup_offset_a,
+                        offset_b_secs: app.mashup_offset_b,
+                        speed_a: app.mashup_speed_a,
+                        speed_b: app.mashup_speed_b,
+                        balance: app.mashup_balance,
+                        blend_mode: app.mashup_mode,
+                    }));
+                }
+            }
+            if can_pair {
+                let ar = Rect::from_min_size(pos2(play_r.right() + 6.0, btn_y), vec2(72.0, 32.0));
+                let aresp = ui.interact(ar, Id::new("mash-auto-btn"), Sense::click());
+                ui.painter().rect(ar, 16.0, veil(0.09 + 0.05 * hover_of(ui, &aresp)), Stroke::new(1.0_f32, veil(0.18)), StrokeKind::Inside);
+                ui.painter().text(ar.center(), Align2::CENTER_CENTER, "Align", medium(11.5), TEXT);
+                if aresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    && let (Some(a), Some(b)) = (cur_item, selected_b.clone())
+                {
+                    out.push(Action::MashupAutoAlign(a.clone(), b));
+                }
+                let sv = Rect::from_min_size(pos2(ar.right() + 6.0, btn_y), vec2(88.0, 32.0));
+                let svresp = ui.interact(sv, Id::new("mash-save-btn"), Sense::click());
+                ui.painter().rect(sv, 16.0, accent.gamma_multiply(0.20), Stroke::new(1.0_f32, accent.gamma_multiply(0.45)), StrokeKind::Inside);
+                ui.painter().text(sv.center(), Align2::CENTER_CENTER, "Save Mix", medium(11.5), TEXT);
+                if svresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                    && let (Some(a), Some(b)) = (cur_item, selected_b.clone())
+                {
+                    let short = |s: &str| s.split(" (").next().unwrap_or(s).chars().take(18).collect::<String>().trim().to_owned();
+                    out.push(Action::SaveMashup(crate::playback::SavedMashup {
+                        id: format!("{}__{}", a.video_id, b.video_id),
+                        title: format!("{} × {}", short(&a.title), short(&b.title)),
+                        track_a: a.clone(),
+                        track_b: b,
+                        offset_a_secs: app.mashup_offset_a,
+                        offset_b_secs: app.mashup_offset_b,
+                        speed_a: app.mashup_speed_a,
+                        speed_b: app.mashup_speed_b,
+                        balance: app.mashup_balance,
+                        blend_mode: app.mashup_mode,
+                    }));
+                }
+            }
+            if !app.saved.saved_mashups.is_empty() {
+                let mut rx = mrect.left() + 12.0;
+                let ry = btn_y + 38.0;
+                for m in app.saved.saved_mashups.iter().take(4) {
+                    let chip_txt = format!("{}  ×", m.title);
+                    let cw = (chip_txt.chars().count() as f32 * 5.8 + 18.0).min(210.0);
+                    if rx + cw > mrect.right() - 12.0 {
+                        break;
+                    }
+                    let rr = Rect::from_min_size(pos2(rx, ry), vec2(cw, 22.0));
+                    let del_r = Rect::from_min_size(pos2(rr.right() - 22.0, ry), vec2(22.0, 22.0));
+                    let del_resp = ui.interact(del_r, Id::new(("mash-del", &m.id)), Sense::click());
+                    let play_chip = ui.interact(Rect::from_min_max(rr.min, pos2(del_r.left(), rr.bottom())), Id::new(("mash-load", &m.id)), Sense::click());
+                    let active = app.mashup_active.as_ref().is_some_and(|a| a.id == m.id);
+                    ui.painter().rect(rr, 11.0, if active { accent.gamma_multiply(0.28) } else { veil(0.08 + 0.05 * hover_of(ui, &play_chip)) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.16) }), StrokeKind::Inside);
+                    label(ui, rr.center(), Align2::CENTER_CENTER, &chip_txt, sans(10.0), TEXT, cw - 10.0);
+                    if del_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        out.push(Action::RemoveMashup(m.id.clone()));
+                    } else if play_chip.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        out.push(Action::MashupStart(m.clone()));
+                    }
+                    rx += cw + 6.0;
+                }
+            }
+        } else {
         let my = py + 4.0;
         let mw = (mrect.width() - 24.0 - 24.0) / 5.0;
         let smart_on = app.saved.auto_mix_smart && cur_rule.is_none();
@@ -4693,6 +4834,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 }
                 rx += cw + 6.0;
             }
+        }
         }
 
         ui.add_space(10.0);

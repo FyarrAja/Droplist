@@ -1,7 +1,9 @@
 package com.dropfast.android.data
 
 import com.dropfast.android.model.CustomMixRule
+import com.dropfast.android.model.MashupBlendMode
 import com.dropfast.android.model.PersistedLibrary
+import com.dropfast.android.model.SavedMashup
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.model.TransitionMode
 
@@ -293,4 +295,49 @@ fun recommendMixTargets(from: TrackItem?, pool: List<TrackItem>, maxCount: Int =
         }
         Triple(cand, score, tag)
     }.sortedByDescending { it.second }.take(maxCount).map { it.first to it.third }
+}
+
+fun mashupCarveBands(mode: MashupBlendMode, isDeckA: Boolean): Pair<List<Float>, Float> = when (mode) {
+    MashupBlendMode.BALANCED -> {
+        if (isDeckA) listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f) to 1.0f
+        else listOf(-3.5f, -2.0f, -0.5f, 0f, 0f, 0f, 0f) to 0.92f
+    }
+    MashupBlendMode.A_VOCAL_B_BASS -> {
+        if (isDeckA) listOf(-9.0f, -7.0f, -2.0f, 1.0f, 1.6f, 1.2f, 0.8f) to 1.0f
+        else listOf(2.2f, 1.2f, 0f, -4.5f, -5.5f, -2.5f, -2.0f) to 0.62f
+    }
+    MashupBlendMode.B_VOCAL_A_BASS -> {
+        if (isDeckA) listOf(2.2f, 1.2f, 0f, -4.5f, -5.5f, -2.5f, -2.0f) to 0.62f
+        else listOf(-9.0f, -7.0f, -2.0f, 1.0f, 1.6f, 1.2f, 0.8f) to 1.0f
+    }
+}
+
+fun suggestMashupSettings(trackA: TrackItem, trackB: TrackItem): SavedMashup {
+    val vA = detectTrackVibe(trackA)
+    val vB = detectTrackVibe(trackB)
+    val mode = when {
+        vA == TrackVibe.VOCAL && vB == TrackVibe.CLUB -> MashupBlendMode.A_VOCAL_B_BASS
+        vA == TrackVibe.HIPHOP && (vB == TrackVibe.CLUB || vB == TrackVibe.CHILL) -> MashupBlendMode.A_VOCAL_B_BASS
+        vB == TrackVibe.VOCAL && vA == TrackVibe.CLUB -> MashupBlendMode.B_VOCAL_A_BASS
+        vB == TrackVibe.HIPHOP && (vA == TrackVibe.CLUB || vA == TrackVibe.CHILL) -> MashupBlendMode.B_VOCAL_A_BASS
+        else -> MashupBlendMode.BALANCED
+    }
+    val durA = (trackA.parsedDurationMs() / 1000L).toInt()
+    val durB = (trackB.parsedDurationMs() / 1000L).toInt()
+    val offA = if (durA >= 200) 10 else 0
+    val offB = if (durB >= 200) 10 else 0
+    val titleA = trackA.title.substringBefore(" (").substringBefore(" feat").take(22).trim()
+    val titleB = trackB.title.substringBefore(" (").substringBefore(" feat").take(22).trim()
+    return SavedMashup(
+        id = "${trackA.videoId}__${trackB.videoId}",
+        title = "$titleA × $titleB",
+        trackA = trackA,
+        trackB = trackB,
+        offsetASecs = offA,
+        offsetBSecs = offB,
+        speedA = 1.0f,
+        speedB = 1.0f,
+        balance = 0.5f,
+        blendMode = mode
+    )
 }

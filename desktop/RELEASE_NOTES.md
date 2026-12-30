@@ -1,5 +1,5 @@
-- Smart Auto-Mix Engine across Desktop and Android:
-  - Automatic end-of-track transitions powered by a smart vibe/energy/language planner (Club, Lo-fi, Smooth, Quick) with safe duration scaling for short tracks
-  - Live YouTube song search inside Mix & EQ Studio so you can pick ANY song as Deck B instead of only 4–6 presets
-  - Per-song Custom Mix Rules: save a custom next track, mode, transition length, Deck B Cue-In start time, and Deck A Outro trim for any song (with removable rule chips)
-  - Android: native system notification when a newer Dropfast release is available, opening Profil -> Update directly when tapped
+- Live 2-Track Mashup ("2 Songs Merged into 1", inspired by overlapped remixes like All Night x TYRANT):
+  - Plays Deck A and Deck B simultaneously with real-time EQ/frequency carving (`Vocal A · Bass B`, `Balanced`, `Vocal B · Bass A`) so vocals and bass stay separated instead of turning muddy
+  - Independent start offsets ("Best Part" cue 0-180s), tempo/speed sliders (0.80x-1.25x), live equal-power A/B balance, Auto-Align, and Save Mix chips to replay any merged pair with one tap
+  - Keeps Smart Auto-Mix End-of-Track Transitions cleanly separated under its own tab
+  - Fixed the Mix & EQ Studio layout overlap on Desktop caused by egui `ui.put` resetting the vertical cursor

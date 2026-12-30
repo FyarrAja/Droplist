@@ -8,6 +8,7 @@ import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
+import com.dropfast.android.model.SavedMashup
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.model.TransitionMode
@@ -251,6 +252,24 @@ class DropfastStore(context: Context) {
         val next = _state.value.customMixRules.toMutableMap()
         next.remove(videoId)
         commit(_state.value.copy(customMixRules = next))
+    }
+
+    fun saveMashup(mashup: SavedMashup) {
+        val next = (_state.value.savedMashups.filterNot { it.id == mashup.id } + mashup.copy(
+            offsetASecs = mashup.offsetASecs.coerceIn(0, 180),
+            offsetBSecs = mashup.offsetBSecs.coerceIn(0, 180),
+            speedA = mashup.speedA.coerceIn(0.80f, 1.25f),
+            speedB = mashup.speedB.coerceIn(0.80f, 1.25f),
+            balance = mashup.balance.coerceIn(0f, 1f)
+        )).takeLast(24)
+        commit(_state.value.copy(savedMashups = next))
+    }
+
+    fun removeMashup(id: String) {
+        val next = _state.value.savedMashups.filterNot { it.id == id }
+        if (next.size != _state.value.savedMashups.size) {
+            commit(_state.value.copy(savedMashups = next))
+        }
     }
 
     fun setAccentTheme(theme: AccentTheme) {

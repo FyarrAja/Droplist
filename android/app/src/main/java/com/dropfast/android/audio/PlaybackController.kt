@@ -18,7 +18,9 @@ import com.dropfast.android.data.smartShuffleUpcoming
 import com.dropfast.android.model.CustomMixRule
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricsData
+import com.dropfast.android.model.MashupBlendMode
 import com.dropfast.android.model.RepeatMode
+import com.dropfast.android.model.SavedMashup
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.StreamInfo
 import com.dropfast.android.model.TrackItem
@@ -45,6 +47,8 @@ data class MixUiState(
     val blend: Float = 0f,
     val plan: MixPlan? = null,
     val isAuto: Boolean = false,
+    val mashupActive: Boolean = false,
+    val activeMashup: SavedMashup? = null,
     val error: String? = null
 )
 
@@ -115,6 +119,9 @@ class PlaybackController(
                 mc.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _state.value = _state.value.copy(isPlaying = isPlaying)
+                        if (_mixState.value.mashupActive) {
+                            DropfastPlaybackService.instance?.setMashupPaused(!isPlaying)
+                        }
                         if (!isPlaying && _state.value.currentTrack != null) {
                             store.saveQueue(_state.value.queue, _state.value.currentIndex, mc.currentPosition.coerceAtLeast(0L))
                         }
@@ -624,7 +631,7 @@ class PlaybackController(
             return
         }
         val curMix = _mixState.value
-        if (curMix.active || curMix.preparing) return
+        if (curMix.active || curMix.preparing || curMix.mashupActive) return
         val target = resolveAutoMixTarget(curState, curTrack) ?: return
         val plan = planSmartMix(curTrack, target, lib)
         val leadMs = ((plan.durationSecs + plan.outroOffsetSecs).coerceIn(2, 28) * 1000L)
@@ -766,6 +773,81 @@ class PlaybackController(
         svc?.stopDeckB()
         svc?.setMixVolumes(normGain, 0f, 1f)
         _mixState.value = MixUiState(stagedTarget = staged)
+    }
+
+    fun startMashup(mashup: SavedMashup) {
+        if (!mashup.trackA.isSong || !mashup.trackB.isSong) return
+        mixJob?.cancel()
+        val staged = mashup.trackB
+        _mixState.value = MixUiState(preparing = true, target = mashup.trackB, stagedTarget = staged, activeMashup = mashup)
+        val bal = mashup.balance.coerceIn(0f, 1f)
+        val volA = cos(bal * PI * 0.5).toFloat()
+        val volB = sin(bal * PI * 0.5).toFloat()
+        val offAMs = mashup.offsetASecs.coerceIn(0, 180) * 1000L
+        val offBMs = mashup.offsetBSecs.coerceIn(0, 180) * 1000L
+        val curTrackId = _state.value.currentTrack?.videoId
+        if (curTrackId != mashup.trackA.videoId) {
+            playSingleWithRadio(mashup.trackA, offAMs)
+        } else if (offAMs > 0L) {
+            seekTo(offAMs)
+        } else {
+            mediaController?.play()
+        }
+        mixJob = scope.launch {
+            api.resolveStream(mashup.trackB.videoId).onSuccess { stream ->
+                val svc = DropfastPlaybackService.instance
+                if (svc == null) {
+                    _mixState.value = MixUiState(stagedTarget = staged, error = "Service audio belum siap")
+                    return@onSuccess
+                }
+                val safeB = if (stream.durationMs > 0L) offBMs.coerceAtMost((stream.durationMs - 5000L).coerceAtLeast(0L)) else offBMs
+                svc.startDeckB(
+                    url = stream.url,
+                    initialVol = volB,
+                    startPosMs = safeB,
+                    speed = mashup.speedB,
+                    mashupMode = mashup.blendMode,
+                    speedA = mashup.speedA
+                )
+                svc.updateMashup(volA, volB, mashup.speedA, mashup.speedB, mashup.blendMode)
+                _mixState.value = MixUiState(
+                    active = false,
+                    preparing = false,
+                    target = mashup.trackB,
+                    stagedTarget = staged,
+                    blend = bal,
+                    mashupActive = true,
+                    activeMashup = mashup
+                )
+            }.onFailure { err ->
+                _mixState.value = MixUiState(stagedTarget = staged, error = err.message ?: "Gagal memuat lagu B untuk gabungan")
+            }
+        }
+    }
+
+    fun updateActiveMashup(balance: Float, speedA: Float, speedB: Float, mode: MashupBlendMode) {
+        val curMix = _mixState.value
+        val active = curMix.activeMashup ?: return
+        val bal = balance.coerceIn(0f, 1f)
+        val sA = speedA.coerceIn(0.80f, 1.25f)
+        val sB = speedB.coerceIn(0.80f, 1.25f)
+        val updated = active.copy(balance = bal, speedA = sA, speedB = sB, blendMode = mode)
+        val volA = cos(bal * PI * 0.5).toFloat()
+        val volB = sin(bal * PI * 0.5).toFloat()
+        DropfastPlaybackService.instance?.updateMashup(volA, volB, sA, sB, mode)
+        _mixState.value = curMix.copy(blend = bal, activeMashup = updated)
+    }
+
+    fun stopMashup() {
+        cancelMix()
+    }
+
+    fun saveMashup(mashup: SavedMashup) {
+        store.saveMashup(mashup)
+    }
+
+    fun removeMashup(id: String) {
+        store.removeMashup(id)
     }
 
     fun setPlaying(shouldPlay: Boolean) {

@@ -56,10 +56,13 @@ import com.dropfast.android.audio.MixUiState
 import com.dropfast.android.data.detectTrackVibe
 import com.dropfast.android.data.planSmartMix
 import com.dropfast.android.data.recommendMixTargets
+import com.dropfast.android.data.suggestMashupSettings
 import com.dropfast.android.model.CustomMixRule
 import com.dropfast.android.model.EQ_BAND_LABELS
 import com.dropfast.android.model.EqPreset
+import com.dropfast.android.model.MashupBlendMode
 import com.dropfast.android.model.PersistedLibrary
+import com.dropfast.android.model.SavedMashup
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.model.TransitionMode
@@ -233,6 +236,11 @@ fun MixEqStudio(
     onSetDefaultMixTiming: (Int, Int) -> Unit = { _, _ -> },
     onSaveCustomMixRule: (String, CustomMixRule) -> Unit = { _, _ -> },
     onRemoveCustomMixRule: (String) -> Unit = {},
+    onStartMashup: (SavedMashup) -> Unit = {},
+    onUpdateMashup: (Float, Float, Float, MashupBlendMode) -> Unit = { _, _, _, _ -> },
+    onStopMashup: () -> Unit = {},
+    onSaveMashup: (SavedMashup) -> Unit = {},
+    onRemoveMashup: (String) -> Unit = {},
     onSetTransitionMode: (TransitionMode) -> Unit,
     onSetAutomixSecs: (Int) -> Unit,
     onSetEqPreset: (EqPreset) -> Unit,
@@ -261,6 +269,13 @@ fun MixEqStudio(
     var searchLoading by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var draftSavedMsg by remember(currentTrack?.videoId) { mutableStateOf<String?>(null) }
+    var mixTab by remember { mutableStateOf(0) } // 0 = Gabung 2 Lagu (Mashup), 1 = Transisi Auto
+    var mashBalance by remember(mixState.mashupActive, mixState.activeMashup?.id) { mutableStateOf(mixState.activeMashup?.balance ?: 0.5f) }
+    var mashOffsetA by remember(currentTrack?.videoId, mixState.activeMashup?.id) { mutableStateOf(mixState.activeMashup?.offsetASecs ?: 0) }
+    var mashOffsetB by remember(selectedB?.videoId, mixState.activeMashup?.id) { mutableStateOf(mixState.activeMashup?.offsetBSecs ?: 0) }
+    var mashSpeedA by remember(mixState.activeMashup?.id) { mutableStateOf(mixState.activeMashup?.speedA ?: 1.0f) }
+    var mashSpeedB by remember(mixState.activeMashup?.id) { mutableStateOf(mixState.activeMashup?.speedB ?: 1.0f) }
+    var mashMode by remember(mixState.activeMashup?.id) { mutableStateOf(mixState.activeMashup?.blendMode ?: MashupBlendMode.A_VOCAL_B_BASS) }
 
     LaunchedEffect(searchQuery, showPicker) {
         val q = searchQuery.trim()
@@ -310,16 +325,45 @@ fun MixEqStudio(
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text("Auto-Mix Pintar", style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
                     Text(
-                        activePlan?.reason ?: if (library.autoMixEnabled) "Pilih lagu untuk merencanakan transisi otomatis" else "Auto-Mix nonaktif (manual saja)",
+                        if (mixTab == 0) "Gabung 2 Lagu (Mashup)" else "Auto-Mix Pintar",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        if (mixTab == 0) {
+                            if (mixState.mashupActive) "A & B berbunyi barengan (${mashMode.label})" else "Putar Lagu A + Lagu B tumpang tindih jadi 1"
+                        } else {
+                            activePlan?.reason ?: if (library.autoMixEnabled) "Pilih lagu untuk transisi otomatis" else "Auto-Mix nonaktif"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (activePlan?.isCustom == true) Color(0xFF7BC4FF) else DropfastColors.Faint,
+                        color = if (mixState.mashupActive || activePlan?.isCustom == true) Color(0xFF7BC4FF) else DropfastColors.Faint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                DropfastSwitch(checked = library.autoMixEnabled, onCheckedChange = onSetAutoMixEnabled)
+                if (mixTab == 1) {
+                    DropfastSwitch(checked = library.autoMixEnabled, onCheckedChange = onSetAutoMixEnabled)
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Gabung 2 Lagu", "Transisi Auto").forEachIndexed { idx, lbl ->
+                    val active = mixTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(if (active) DropfastColors.Accent else Color(0x18FFFFFF))
+                            .border(0.7.dp, if (active) DropfastColors.Accent else Color(0x28FFFFFF), CircleShape)
+                            .clickable { mixTab = idx }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (active) DropfastColors.OnAccent else Color.White, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    }
+                }
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -467,6 +511,207 @@ fun MixEqStudio(
                 }
             }
 
+            if (mixTab == 0) {
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MashupBlendMode.entries.forEach { m ->
+                        val active = mashMode == m
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) DropfastColors.Accent else Color(0x18FFFFFF))
+                                .border(0.7.dp, if (active) DropfastColors.Accent else Color(0x28FFFFFF), CircleShape)
+                                .clickable {
+                                    mashMode = m
+                                    if (mixState.mashupActive) onUpdateMashup(mashBalance, mashSpeedA, mashSpeedB, m)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(m.label, style = MaterialTheme.typography.labelSmall, color = if (active) DropfastColors.OnAccent else Color.White, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                        }
+                    }
+                }
+
+                LabeledSliderRow(
+                    label = "Balance Lagu A ↔ B",
+                    readout = "${((1f - mashBalance) * 100).toInt()}% A · ${(mashBalance * 100).toInt()}% B",
+                    value = mashBalance,
+                    range = 0f..1f,
+                    onChange = { v ->
+                        mashBalance = v
+                        if (mixState.mashupActive) onUpdateMashup(v, mashSpeedA, mashSpeedB, mashMode)
+                    }
+                )
+                LabeledSliderRow(
+                    label = "Mulai Lagu A (Best Part)",
+                    readout = if (mashOffsetA == 0) "Awal (0s)" else "${mashOffsetA / 60}:${"%02d".format(mashOffsetA % 60)}",
+                    value = mashOffsetA.toFloat(),
+                    range = 0f..180f,
+                    onChange = { mashOffsetA = it.toInt().coerceIn(0, 180) }
+                )
+                LabeledSliderRow(
+                    label = "Mulai Lagu B (Best Part)",
+                    readout = if (mashOffsetB == 0) "Awal (0s)" else "${mashOffsetB / 60}:${"%02d".format(mashOffsetB % 60)}",
+                    value = mashOffsetB.toFloat(),
+                    range = 0f..180f,
+                    onChange = { mashOffsetB = it.toInt().coerceIn(0, 180) }
+                )
+                LabeledSliderRow(
+                    label = "Tempo Lagu A",
+                    readout = "${"%.2f".format(mashSpeedA)}x",
+                    value = mashSpeedA,
+                    range = 0.80f..1.25f,
+                    onChange = { v ->
+                        mashSpeedA = v
+                        if (mixState.mashupActive) onUpdateMashup(mashBalance, v, mashSpeedB, mashMode)
+                    }
+                )
+                LabeledSliderRow(
+                    label = "Tempo Lagu B",
+                    readout = "${"%.2f".format(mashSpeedB)}x",
+                    value = mashSpeedB,
+                    range = 0.80f..1.25f,
+                    onChange = { v ->
+                        mashSpeedB = v
+                        if (mixState.mashupActive) onUpdateMashup(mashBalance, mashSpeedA, v, mashMode)
+                    }
+                )
+
+                mixState.error?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = DropfastColors.WarnAmber)
+                }
+                draftSavedMsg?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF7BC4FF))
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(if (mixState.mashupActive) Color(0xCCF07B7B) else DropfastColors.Accent)
+                            .clickable(enabled = mixState.mashupActive || (!mixState.preparing && currentTrack != null && selectedB != null)) {
+                                if (mixState.mashupActive) {
+                                    onStopMashup()
+                                } else if (currentTrack != null && selectedB != null) {
+                                    val tA = currentTrack.title.substringBefore(" (").take(18).trim()
+                                    val tB = selectedB.title.substringBefore(" (").take(18).trim()
+                                    onStartMashup(
+                                        SavedMashup(
+                                            id = "${currentTrack.videoId}__${selectedB.videoId}",
+                                            title = "$tA × $tB",
+                                            trackA = currentTrack,
+                                            trackB = selectedB,
+                                            offsetASecs = mashOffsetA,
+                                            offsetBSecs = mashOffsetB,
+                                            speedA = mashSpeedA,
+                                            speedB = mashSpeedB,
+                                            balance = mashBalance,
+                                            blendMode = mashMode
+                                        )
+                                    )
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val lbl = when {
+                            mixState.preparing -> "Menyiapkan A × B..."
+                            mixState.mashupActive -> "Hentikan Gabungan"
+                            selectedB == null -> "Pilih lagu B dulu"
+                            else -> "Putar Gabungan A × B"
+                        }
+                        Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (mixState.mashupActive) Color.White else DropfastColors.OnAccent, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    if (currentTrack != null && selectedB != null) {
+                        Box(
+                            modifier = Modifier
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x1CFFFFFF))
+                                .border(0.8.dp, Color(0x30FFFFFF), CircleShape)
+                                .clickable {
+                                    val s = suggestMashupSettings(currentTrack, selectedB)
+                                    mashMode = s.blendMode
+                                    mashOffsetA = s.offsetASecs
+                                    mashOffsetB = s.offsetBSecs
+                                    mashSpeedA = s.speedA
+                                    mashSpeedB = s.speedB
+                                    mashBalance = s.balance
+                                    if (mixState.mashupActive) onUpdateMashup(s.balance, s.speedA, s.speedB, s.blendMode)
+                                    draftSavedMsg = "Diselaraskan: ${s.blendMode.label}"
+                                }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Auto", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x225BA8F7))
+                                .border(0.8.dp, Color(0x555BA8F7), CircleShape)
+                                .clickable {
+                                    val tA = currentTrack.title.substringBefore(" (").take(18).trim()
+                                    val tB = selectedB.title.substringBefore(" (").take(18).trim()
+                                    val mash = SavedMashup(
+                                        id = "${currentTrack.videoId}__${selectedB.videoId}",
+                                        title = "$tA × $tB",
+                                        trackA = currentTrack,
+                                        trackB = selectedB,
+                                        offsetASecs = mashOffsetA,
+                                        offsetBSecs = mashOffsetB,
+                                        speedA = mashSpeedA,
+                                        speedB = mashSpeedB,
+                                        balance = mashBalance,
+                                        blendMode = mashMode
+                                    )
+                                    onSaveMashup(mash)
+                                    draftSavedMsg = "Disimpan: ${mash.title}"
+                                }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.BookmarkAdd, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text("Simpan", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                if (library.savedMashups.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Gabungan tersimpan (${library.savedMashups.size})", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            library.savedMashups.forEach { m ->
+                                val isActive = mixState.mashupActive && mixState.activeMashup?.id == m.id
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isActive) Color(0x365BA8F7) else Color(0x18FFFFFF))
+                                        .border(0.7.dp, if (isActive) Color(0x885BA8F7) else Color(0x28FFFFFF), CircleShape)
+                                        .clickable { onStartMashup(m) }
+                                        .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(m.title, fontSize = 10.sp, color = Color.White, maxLines = 1)
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        "Hapus gabungan",
+                                        tint = DropfastColors.Muted,
+                                        modifier = Modifier.size(14.dp).clickable { onRemoveMashup(m.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -653,6 +898,7 @@ fun MixEqStudio(
                         }
                     }
                 }
+            }
             }
         }
 
