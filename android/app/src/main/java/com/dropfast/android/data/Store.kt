@@ -5,6 +5,7 @@ import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
+import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -162,6 +163,52 @@ class DropfastStore(context: Context) {
 
     fun setSpatialAudio(enabled: Boolean) {
         commit(_state.value.copy(spatialAudio = enabled))
+    }
+
+    fun setSoundStyle(style: SoundStyle) {
+        commit(
+            _state.value.copy(
+                soundStyle = style,
+                eqPreset = style.eqPreset,
+                customBandsDb = style.eqPreset.gainsDb,
+                bassBoost = style.bassBoost,
+                spatialAudio = style.spatial,
+                soundSpeed = style.speed,
+                soundReverb = style.reverb,
+                soundLofi = style.lofi,
+                sound8d = style.orbit8d
+            )
+        )
+    }
+
+    fun setSoundSpeed(speed: Float) {
+        commit(_state.value.copy(soundSpeed = speed.coerceIn(0.75f, 1.25f)))
+    }
+
+    fun setSoundReverb(reverb: Float) {
+        commit(_state.value.copy(soundReverb = reverb.coerceIn(0f, 1f)))
+    }
+
+    fun setSoundLofi(enabled: Boolean) {
+        commit(_state.value.copy(soundLofi = enabled))
+    }
+
+    fun setSound8d(enabled: Boolean) {
+        commit(_state.value.copy(sound8d = enabled))
+    }
+
+    fun recordQuizPoints(earned: Int, totalScore: Int) {
+        val cur = _state.value
+        commit(
+            cur.copy(
+                quizTotalPoints = (cur.quizTotalPoints + earned.coerceAtLeast(0)),
+                quizBestScore = maxOf(cur.quizBestScore, totalScore.coerceAtLeast(0))
+            )
+        )
+    }
+
+    fun setListenPrefs(relayUrl: String, displayName: String) {
+        commit(_state.value.copy(relayUrl = relayUrl.trim(), listenName = displayName.trim()))
     }
 
     fun setNormalizeVolume(enabled: Boolean) {

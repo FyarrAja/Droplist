@@ -146,15 +146,15 @@ fun Modifier.liquidGlass(
     tintColor: Color = DropfastColors.GlassBar,
     blurRadius: Dp = 12.dp,
     rimAlpha: Float = 1f,
-    sheenAlpha: Float = 0.13f
+    sheenAlpha: Float = 0.14f
 ): Modifier = this
     .clip(shape)
     .background(
         Brush.verticalGradient(
             listOf(
-                Color(0xD81E1E26),
-                tintColor.copy(alpha = 0.88f),
-                Color(0xDE101015)
+                Color(0x8824242E),
+                tintColor.copy(alpha = 0.56f),
+                Color(0x98121218)
             )
         )
     )

@@ -141,18 +141,63 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     private var isSpeakerOutput: Boolean = true
 
     @Volatile
+    private var desiredReverb: Float = 0f
+
+    @Volatile
+    private var desiredLofi: Boolean = false
+
+    @Volatile
+    private var desiredOrbit8d: Boolean = false
+
+    @Volatile
     private var dirty: Boolean = true
+
+    private class Comb(size: Int) {
+        private val buf = DoubleArray(size.coerceAtLeast(16))
+        private var idx = 0
+        private var lp = 0.0
+        fun reset() { buf.fill(0.0); idx = 0; lp = 0.0 }
+        fun tick(input: Double, feedback: Double, damp: Double): Double {
+            val out = buf[idx]
+            lp = out * (1.0 - damp) + lp * damp
+            buf[idx] = input + lp * feedback
+            idx += 1
+            if (idx >= buf.size) idx = 0
+            return out
+        }
+    }
+
+    private class Allpass(size: Int) {
+        private val buf = DoubleArray(size.coerceAtLeast(8))
+        private var idx = 0
+        fun reset() { buf.fill(0.0); idx = 0 }
+        fun tick(input: Double): Double {
+            val buffered = buf[idx]
+            val out = -input + buffered
+            buf[idx] = input + buffered * 0.5
+            idx += 1
+            if (idx >= buf.size) idx = 0
+            return out
+        }
+    }
 
     private var bands: Array<Biquad> = Array(7) { Biquad.IDENTITY }
     private var subsonic: Biquad = Biquad.IDENTITY
     private var sideHp: Biquad = Biquad.IDENTITY
+    private var lofiLp: Biquad = Biquad.IDENTITY
     private var analyzeLow: Biquad = Biquad.IDENTITY
     private var analyzeHigh: Biquad = Biquad.IDENTITY
+    private var combsL: Array<Comb> = emptyArray()
+    private var combsR: Array<Comb> = emptyArray()
+    private var apL = Allpass(225)
+    private var apR = Allpass(248)
+    private var orbitPhase = 0.0
 
     private var targetPreampLin: Double = 0.80
     private var smoothPreampLin: Double = 0.80
     private var eqStates: Array<Array<BiquadState>> = Array(2) { Array(7) { BiquadState() } }
     private var hpStates: Array<BiquadState> = Array(2) { BiquadState() }
+    private var lofiStates: Array<BiquadState> = Array(2) { BiquadState() }
     private var sideState = BiquadState()
     private var analyzeLowState = BiquadState()
     private var analyzeHighState = BiquadState()
@@ -190,7 +235,10 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         bassStrength: Int,
         spatialAudio: Boolean,
         autoAdaptive: Boolean,
-        speakerOutput: Boolean
+        speakerOutput: Boolean,
+        reverbWet: Float = 0f,
+        lofiEnabled: Boolean = false,
+        orbit8dEnabled: Boolean = false
     ) {
         desiredBandsDb = FloatArray(7) { i -> bandsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
         desiredPreampDb = preampDb.coerceIn(-6f, 6f)
@@ -199,6 +247,9 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         desiredSpatial = spatialAudio
         desiredAutoAdaptive = autoAdaptive
         isSpeakerOutput = speakerOutput
+        desiredReverb = reverbWet.coerceIn(0f, 1f)
+        desiredLofi = lofiEnabled
+        desiredOrbit8d = orbit8dEnabled
         dirty = true
     }
 
@@ -208,8 +259,16 @@ class DropfastDspProcessor : BaseAudioProcessor() {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         val ch = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val sr = inputAudioFormat.sampleRate.coerceAtLeast(8000).toDouble()
+        val scale = sr / 44100.0
         eqStates = Array(ch) { Array(7) { BiquadState() } }
         hpStates = Array(ch) { BiquadState() }
+        lofiStates = Array(ch) { BiquadState() }
+        combsL = arrayOf(1116, 1188, 1277, 1356).map { Comb((it * scale).toInt()) }.toTypedArray()
+        combsR = arrayOf(1139, 1211, 1300, 1379).map { Comb((it * scale).toInt()) }.toTypedArray()
+        apL = Allpass((225 * scale).toInt())
+        apR = Allpass((248 * scale).toInt())
+        orbitPhase = 0.0
         sideState.reset()
         analyzeLowState.reset()
         analyzeHighState.reset()
@@ -273,6 +332,7 @@ class DropfastDspProcessor : BaseAudioProcessor() {
 
         subsonic = Biquad.highPass(sr, if (speaker) SPEAKER_HPF_HZ else HEADPHONE_HPF_HZ, q = 0.68)
         sideHp = Biquad.highPass(sr, SPATIAL_MONO_HZ)
+        lofiLp = Biquad.lowPass(sr, 3200.0, q = 0.72)
         analyzeLow = Biquad.lowPass(sr, 180.0)
         analyzeHigh = Biquad.highPass(sr, 2600.0)
 
@@ -298,6 +358,10 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         val adaptInterval = (sr * 0.14).toInt().coerceAtLeast(2048)
         val spatial = desiredSpatial && ch == 2 && !isSpeakerOutput
         val adaptive = desiredAutoAdaptive
+        val reverbWet = desiredReverb.toDouble()
+        val lofi = desiredLofi
+        val orbit = desiredOrbit8d && ch == 2
+        val orbitStep = 2.0 * PI * 0.11 / sr
         val out = replaceOutputBuffer(remaining)
         val frames = if (enc == C.ENCODING_PCM_FLOAT) remaining / (4 * ch) else remaining / (2 * ch)
         val frameSamples = DoubleArray(ch)
@@ -353,12 +417,47 @@ class DropfastDspProcessor : BaseAudioProcessor() {
                 }
             }
 
+            if (lofi) {
+                for (c in 0 until ch) {
+                    frameSamples[c] = lofiStates[c].tick(lofiLp, frameSamples[c])
+                }
+            }
+
             if (spatial) {
                 val mid = 0.5 * (frameSamples[0] + frameSamples[1])
                 val side = 0.5 * (frameSamples[0] - frameSamples[1])
                 val sideWide = sideState.tick(sideHp, side) * SPATIAL_SIDE_GAIN_HP
                 frameSamples[0] = mid + sideWide
                 frameSamples[1] = mid - sideWide
+            }
+
+            if (orbit) {
+                val pan = sin(orbitPhase)
+                orbitPhase += orbitStep
+                if (orbitPhase > 2.0 * PI) orbitPhase -= 2.0 * PI
+                val leftGain = 0.68 + 0.30 * (-pan)
+                val rightGain = 0.68 + 0.30 * pan
+                frameSamples[0] *= leftGain
+                frameSamples[1] *= rightGain
+            }
+
+            if (reverbWet > 0.01 && ch >= 2 && combsL.isNotEmpty()) {
+                val dryL = frameSamples[0]
+                val dryR = frameSamples[1]
+                val inMono = (dryL + dryR) * 0.25
+                val fb = 0.72 + reverbWet * 0.16
+                var sumL = 0.0
+                var sumR = 0.0
+                for (k in combsL.indices) {
+                    sumL += combsL[k].tick(inMono, fb, 0.32)
+                    sumR += combsR[k].tick(inMono, fb, 0.32)
+                }
+                val wetL = apL.tick(sumL * 0.25)
+                val wetR = apR.tick(sumR * 0.25)
+                val wetAmt = reverbWet * 0.55
+                val dryAmt = 1.0 - reverbWet * 0.22
+                frameSamples[0] = dryL * dryAmt + wetL * wetAmt
+                frameSamples[1] = dryR * dryAmt + wetR * wetAmt
             }
 
             var peak = 0.0
@@ -385,8 +484,13 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         for (c in eqStates.indices) {
             hpStates[c].reset()
+            lofiStates.getOrNull(c)?.reset()
             for (b in eqStates[c].indices) eqStates[c][b].reset()
         }
+        combsL.forEach { it.reset() }
+        combsR.forEach { it.reset() }
+        apL.reset()
+        apR.reset()
         sideState.reset()
         analyzeLowState.reset()
         analyzeHighState.reset()

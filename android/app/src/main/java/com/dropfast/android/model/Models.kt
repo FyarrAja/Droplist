@@ -122,6 +122,30 @@ enum class EqPreset(val label: String, val gainsDb: List<Float>, val preampDb: F
 }
 
 @Serializable
+enum class SoundStyle(
+    val label: String,
+    val subtitle: String,
+    val eqPreset: EqPreset,
+    val bassBoost: Boolean,
+    val spatial: Boolean,
+    val speed: Float,
+    val reverb: Float,
+    val lofi: Boolean,
+    val orbit8d: Boolean
+) {
+    ORIGINAL("Original", "Neutral source", EqPreset.FLAT, false, false, 1.0f, 0.0f, false, false),
+    HEAVY_BASS("Heavy Bass", "Deep punch", EqPreset.BASS, true, false, 1.0f, 0.0f, false, false),
+    CLEAR("Clear", "Crisp vocals", EqPreset.VOCAL, false, false, 1.0f, 0.0f, false, false),
+    GENTLE("Gentle", "Warm soft", EqPreset.WARM, false, false, 1.0f, 0.08f, false, false),
+    CONCERT("Concert", "Wide hall", EqPreset.HIFI, false, true, 1.0f, 0.36f, false, false),
+    SPATIAL_8D("8D Orbit", "Moving stage", EqPreset.HIFI, false, true, 1.0f, 0.18f, false, true),
+    LO_FI("Lo-Fi", "Tape warmth", EqPreset.WARM, false, false, 0.96f, 0.24f, true, false),
+    SLOWED_REVERB("Slowed+", "Dreamy reverb", EqPreset.WARM, true, true, 0.86f, 0.44f, false, false),
+    SPED_UP("Sped Up", "Fast energy", EqPreset.HIFI, false, false, 1.14f, 0.0f, false, false),
+    NIGHTCORE("Nightcore", "High & brisk", EqPreset.VOCAL, false, false, 1.22f, 0.05f, false, false)
+}
+
+@Serializable
 data class PersistedLibrary(
     val liked: List<TrackItem> = emptyList(),
     val history: List<TrackItem> = emptyList(),
@@ -140,9 +164,18 @@ data class PersistedLibrary(
     val bassBoost: Boolean = false,
     val bassStrength: Int = 400,
     val spatialAudio: Boolean = false,
+    val soundStyle: SoundStyle = SoundStyle.ORIGINAL,
+    val soundSpeed: Float = 1.0f,
+    val soundReverb: Float = 0.0f,
+    val soundLofi: Boolean = false,
+    val sound8d: Boolean = false,
     val normalizeVolume: Boolean = true,
     val preferHighQuality: Boolean = true,
     val autoRadio: Boolean = true,
+    val quizBestScore: Int = 0,
+    val quizTotalPoints: Int = 0,
+    val relayUrl: String = "https://dropfast-relay.rscripts-discord-analytics.workers.dev",
+    val listenName: String = "",
     val accountName: String = "",
     val accountPhoto: String = "",
     val cookieHeader: String = "",

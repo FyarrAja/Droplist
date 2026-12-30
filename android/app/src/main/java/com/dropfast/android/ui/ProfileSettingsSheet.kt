@@ -35,11 +35,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -50,10 +52,12 @@ import androidx.compose.material.icons.rounded.MotionPhotosAuto
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,13 +82,21 @@ import androidx.compose.ui.platform.LocalContext
 import com.dropfast.android.audio.DropfastPlaybackService
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.BuildConfig
+import com.dropfast.android.data.ReleaseUpdate
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.PersistedLibrary
+import com.dropfast.android.model.SoundStyle
 import dev.chrisbanes.haze.HazeState
 import java.io.File
 
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
-private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun")
+private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
+private val INSTALLED_NOTES = listOf(
+    "Dengar Bareng (Listen Together) lintas kota lewat relay Cloudflare HTTPS dengan avatar chat, mahkota host, dan animasi reaksi",
+    "Tebak Lagu (Quiz 10 ronde) dengan ring hitung mundur 48 tick dan anti-cheat mini player",
+    "10 Sound Styles DSP (Slowed+, Nightcore, Lo-Fi, 8D Orbit, Concert, Heavy Bass, dll.) + slider kecepatan & reverb",
+    "Glassmorphism lebih transparan di semua kartu serta banner bawah Update tersedia"
+)
 
 @Composable
 fun ProfileSettingsSheet(
@@ -98,6 +110,11 @@ fun ProfileSettingsSheet(
     onSetEqPreset: (EqPreset) -> Unit,
     onSetBassBoost: (Boolean, Int) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
+    onSetSoundStyle: (SoundStyle) -> Unit = {},
+    onSetSoundSpeed: (Float) -> Unit = {},
+    onSetSoundReverb: (Float) -> Unit = {},
+    onSetSoundLofi: (Boolean) -> Unit = {},
+    onSetSound8d: (Boolean) -> Unit = {},
     onSetNormalize: (Boolean) -> Unit,
     onSetPreferHighQuality: (Boolean) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
@@ -109,14 +126,19 @@ fun ProfileSettingsSheet(
     onClearSearchHistory: () -> Unit,
     onClearSearchPlayed: () -> Unit = {},
     onClearStreamCache: () -> Unit,
-    updateStatusLabel: String = "Cek",
-    updateSubtitle: String = "Versi v${BuildConfig.VERSION_NAME}",
-    onCheckOrInstallUpdate: () -> Unit = {}
+    availableUpdate: ReleaseUpdate? = null,
+    updateBusy: Boolean = false,
+    updateChecking: Boolean = false,
+    updateProgress: Float = 0f,
+    updateSubtitle: String = "Versi terpasang v${BuildConfig.VERSION_NAME}",
+    onCheckUpdates: () -> Unit = {},
+    onInstallUpdate: () -> Unit = {},
+    onOpenReleases: () -> Unit = {}
 ) {
     val signedIn = library.cookieHeader.isNotBlank()
     val displayName = library.accountName.ifBlank { if (signedIn) "Akun YouTube Music" else "Mode Guest" }
     val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "D"
-    var category by rememberSaveable { mutableIntStateOf(0) } // 0=Audio, 1=Tema, 2=Sistem, 3=Akun
+    var category by rememberSaveable { mutableIntStateOf(0) } // 0=Audio, 1=Tema, 2=Sistem, 3=Akun, 4=Update
 
     Box(
         modifier = Modifier
@@ -131,7 +153,7 @@ fun ProfileSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .softGlass(shape = RoundedCornerShape(28.dp), tintColor = Color(0xF215151A), sheenAlpha = 0.12f)
+                .softGlass(shape = RoundedCornerShape(28.dp), tintColor = Color(0xBC15151C), sheenAlpha = 0.16f)
                 .clickable(enabled = false) { }
         ) {
             // Header
@@ -291,6 +313,26 @@ fun ProfileSettingsSheet(
                                     GroupDivider()
                                     SettingsSwitchRow(Icons.Rounded.SurroundSound, "Spatial Audio", "Aktif di Headphone/BT, bass <140Hz tetap mono", library.spatialAudio, onSetSpatialAudio)
                                     GroupDivider()
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Sound Styles (10 Mode)", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
+                                        SoundStyle.entries.chunked(2).forEach { pair ->
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                pair.forEach { st ->
+                                                    ChipChoice(st.label, library.soundStyle == st, Modifier.weight(1f)) { onSetSoundStyle(st) }
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text("Kecepatan: ${"%.2f".format(library.soundSpeed)}x", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted)
+                                        DropfastSlider(value = library.soundSpeed, onValueChange = onSetSoundSpeed, valueRange = 0.75f..1.25f)
+                                        Text("Reverb: ${(library.soundReverb * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted)
+                                        DropfastSlider(value = library.soundReverb, onValueChange = onSetSoundReverb, valueRange = 0f..1f)
+                                    }
+                                    GroupDivider()
+                                    SettingsSwitchRow(Icons.Rounded.GraphicEq, "Lo-Fi Filter", "Low-pass hangat ala kaset", library.soundLofi, onSetSoundLofi)
+                                    GroupDivider()
+                                    SettingsSwitchRow(Icons.Rounded.SurroundSound, "8D Orbit", "Efek stereo memutar pelan", library.sound8d, onSetSound8d)
+                                    GroupDivider()
                                     SettingsSwitchRow(Icons.AutoMirrored.Rounded.VolumeUp, "Normalisasi Volume", "Menjaga level lagu tanpa memangkas punch", library.normalizeVolume, onSetNormalize)
                                     GroupDivider()
                                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -398,14 +440,6 @@ fun ProfileSettingsSheet(
                                         trailing = { Text("Bersihkan", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted) },
                                         onClick = onClearStreamCache
                                     )
-                                    GroupDivider()
-                                    SettingsActionRow(
-                                        icon = Icons.Rounded.HighQuality,
-                                        title = "Pembaruan Aplikasi",
-                                        subtitle = updateSubtitle,
-                                        trailing = { Text(updateStatusLabel, style = MaterialTheme.typography.labelSmall, color = DropfastColors.Text) },
-                                        onClick = onCheckOrInstallUpdate
-                                    )
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Text(
@@ -416,7 +450,7 @@ fun ProfileSettingsSheet(
                                 )
                             }
                         }
-                        else -> {
+                        3 -> {
                             item {
                                 GlassGroup {
                                     if (signedIn) {
@@ -444,6 +478,153 @@ fun ProfileSettingsSheet(
                                             trailing = { Text("Masuk", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Text) },
                                             onClick = onOpenLogin
                                         )
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            item {
+                                val remote = availableUpdate
+                                val badgeLabel = when {
+                                    updateBusy -> "Mengunduh ${(updateProgress * 100).toInt()}%"
+                                    remote != null -> "Tersedia v${remote.version}"
+                                    updateChecking -> "Memeriksa"
+                                    else -> "v${BuildConfig.VERSION_NAME}"
+                                }
+                                GlassGroup {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconBadge(Icons.Rounded.SystemUpdate)
+                                                Column {
+                                                    Text(
+                                                        text = if (remote != null) "Update v${remote.version} siap" else "Dropfast Android",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        color = DropfastColors.Text
+                                                    )
+                                                    Text(
+                                                        text = "Versi terpasang v${BuildConfig.VERSION_NAME}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = DropfastColors.Faint
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(if (remote != null) DropfastColors.Accent else Color(0x1EFFFFFF))
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = badgeLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (remote != null) DropfastColors.OnAccent else DropfastColors.Text
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = updateSubtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = DropfastColors.Muted
+                                        )
+                                        if (updateBusy) {
+                                            LinearProgressIndicator(
+                                                progress = { updateProgress.coerceIn(0.02f, 1f) },
+                                                color = DropfastColors.Accent,
+                                                trackColor = Color(0x28FFFFFF),
+                                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape)
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .glassButtonPill(active = true, shape = CircleShape)
+                                                    .clickable(enabled = !updateBusy && !updateChecking) {
+                                                        if (remote != null) onInstallUpdate() else onCheckUpdates()
+                                                    }
+                                                    .padding(vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        updateBusy -> "Mengunduh..."
+                                                        remote != null -> "Pasang v${remote.version}"
+                                                        updateChecking -> "Memeriksa..."
+                                                        else -> "Cek Update"
+                                                    },
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = Color.White
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .glassButtonPill(active = false, shape = CircleShape)
+                                                    .clickable(onClick = onOpenReleases)
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "GitHub Releases", tint = DropfastColors.Text, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        Text(
+                                            text = "APK diverifikasi SHA-256 sebelum dipasang.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = DropfastColors.Faint
+                                        )
+                                    }
+                                }
+                            }
+                            item {
+                                val remote = availableUpdate
+                                val lines = if (remote != null && remote.notes.isNotBlank()) {
+                                    remote.notes.lineSequence()
+                                        .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("#").trim() }
+                                        .filter { it.isNotBlank() && !it.startsWith("**") }
+                                        .take(12)
+                                        .toList()
+                                        .ifEmpty { listOf(remote.notes.take(400)) }
+                                } else {
+                                    INSTALLED_NOTES
+                                }
+                                GlassGroup {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = if (remote != null) "CATATAN RILIS v${remote.version}" else "RINGKASAN v${BuildConfig.VERSION_NAME}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = DropfastColors.Faint
+                                        )
+                                        lines.forEach { line ->
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = DropfastColors.Muted,
+                                                    modifier = Modifier.padding(top = 2.dp).size(15.dp)
+                                                )
+                                                Text(
+                                                    text = line,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = DropfastColors.Text
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -49,11 +49,16 @@ import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -573,6 +578,8 @@ fun GlassNavBar(
         items = listOf(
             "Home" to Icons.Rounded.Home,
             "Cari" to Icons.Rounded.Search,
+            "Bareng" to Icons.Rounded.Groups,
+            "Quiz" to Icons.Rounded.SportsEsports,
             "Library" to Icons.Rounded.LibraryMusic
         ),
         selectedIndex = activeTab,
@@ -582,7 +589,7 @@ fun GlassNavBar(
         hazeState = hazeState,
         compactIconsOnly = compact,
         stacked = !compact,
-        modifier = modifier.then(if (compact) Modifier.width(184.dp) else Modifier.fillMaxWidth())
+        modifier = modifier.then(if (compact) Modifier.width(268.dp) else Modifier.fillMaxWidth())
     )
 }
 
@@ -649,6 +656,7 @@ fun TopGlassHeader(
     hazeState: HazeState,
     onOpenWallpaper: () -> Unit,
     onOpenProfile: () -> Unit,
+    hasUpdateDot: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -699,6 +707,17 @@ fun TopGlassHeader(
                     AsyncImage(model = avReq, contentDescription = "Profil & Setelan", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(CircleShape))
                 } else {
                     Icon(Icons.Rounded.AccountCircle, contentDescription = "Profil & Setelan", tint = DropfastColors.Text, modifier = Modifier.size(21.dp))
+                }
+                if (hasUpdateDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 5.dp, end = 5.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(DropfastColors.Accent)
+                            .border(1.dp, DropfastColors.Base, CircleShape)
+                    )
                 }
             }
         }
@@ -1162,6 +1181,7 @@ fun MiniPlayerDock(
     durationMs: Long,
     hazeState: HazeState,
     compact: Boolean = false,
+    hidden: Boolean = false,
     onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
     onToggleLike: () -> Unit,
@@ -1170,14 +1190,15 @@ fun MiniPlayerDock(
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(28.dp)
-    val progress = (positionMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    val progress = if (hidden) 0f else (positionMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     Column(
         modifier = modifier
             .shadow(18.dp, shape, ambientColor = Color(0x99000000), spotColor = Color(0xBB000000))
             .liquidGlass(hazeState, shape, tintColor = Color(0x74121216), blurRadius = 20.dp, rimAlpha = 0.88f, sheenAlpha = 0.14f)
-            .pointerInput(track.videoId) {
+            .pointerInput(track.videoId, hidden) {
+                if (hidden) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { dragAccum = 0f },
                     onDragEnd = {
@@ -1188,31 +1209,51 @@ fun MiniPlayerDock(
                     onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
                 )
             }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onOpen)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !hidden, onClick = onOpen)
             .padding(top = if (compact) 6.dp else 9.dp, bottom = if (compact) 6.dp else 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Crossfade(targetState = track.thumb, animationSpec = tween(240), label = "dock-art") { thumb ->
-                ArtworkImage(url = thumb, size = if (compact) 36.dp else 44.dp, cornerRadius = 11.dp)
-            }
-            Spacer(Modifier.width(10.dp))
-            AnimatedContent(
-                targetState = track,
-                transitionSpec = {
-                    (fadeIn(tween(180)) + slideInVertically { it / 5 }) togetherWith (fadeOut(tween(140)) + slideOutVertically { -it / 5 })
-                },
-                label = "dock-title",
-                modifier = Modifier.weight(1f)
-            ) { t ->
-                Column {
-                    Text(t.title, style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(t.displayArtist, style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (hidden) {
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 36.dp else 44.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color(0x286CC0FF))
+                        .border(0.8.dp, Color(0x666CC0FF), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = Color(0xFF6CC0FF), modifier = Modifier.size(18.dp))
+                }
+            } else {
+                Crossfade(targetState = track.thumb, animationSpec = tween(240), label = "dock-art") { thumb ->
+                    ArtworkImage(url = thumb, size = if (compact) 36.dp else 44.dp, cornerRadius = 11.dp)
                 }
             }
-            if (!compact) {
+            Spacer(Modifier.width(10.dp))
+            if (hidden) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Mystery track", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text, maxLines = 1)
+                    Text("Jawab kuis untuk membuka", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint, maxLines = 1)
+                }
+            } else {
+                AnimatedContent(
+                    targetState = track,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + slideInVertically { it / 5 }) togetherWith (fadeOut(tween(140)) + slideOutVertically { -it / 5 })
+                    },
+                    label = "dock-title",
+                    modifier = Modifier.weight(1f)
+                ) { t ->
+                    Column {
+                        Text(t.title, style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(t.displayArtist, style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (!compact && !hidden) {
                 AnimatedLikeButton(liked = isLiked, onClick = onToggleLike, iconSize = 19.dp)
             }
             Box(
@@ -1229,8 +1270,10 @@ fun MiniPlayerDock(
                     DropfastPlayPauseIcon(isPlaying = isPlaying, color = Color.White, size = if (compact) 14.dp else 16.dp)
                 }
             }
-            IconButton(onClick = onNext, modifier = Modifier.size(if (compact) 32.dp else 36.dp)) {
-                Icon(Icons.Rounded.SkipNext, contentDescription = "Berikutnya", tint = DropfastColors.Text, modifier = Modifier.size(20.dp))
+            if (!hidden) {
+                IconButton(onClick = onNext, modifier = Modifier.size(if (compact) 32.dp else 36.dp)) {
+                    Icon(Icons.Rounded.SkipNext, contentDescription = "Berikutnya", tint = DropfastColors.Text, modifier = Modifier.size(20.dp))
+                }
             }
         }
         Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
@@ -1239,11 +1282,102 @@ fun MiniPlayerDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(formatMs(positionMs), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = DropfastColors.Faint)
+            Text(if (hidden) "??:??" else formatMs(positionMs), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = DropfastColors.Faint)
             Box(modifier = Modifier.weight(1f).height(2.5.dp).clip(CircleShape).background(Color(0x28FFFFFF))) {
                 Box(modifier = Modifier.fillMaxWidth(progress).height(2.5.dp).clip(CircleShape).background(DropfastColors.Accent))
             }
-            Text(formatMs(durationMs), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = DropfastColors.Faint)
+            Text(if (hidden) "??:??" else formatMs(durationMs), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = DropfastColors.Faint)
+        }
+    }
+}
+
+@Composable
+fun UpdateAvailableBanner(
+    version: String,
+    busy: Boolean,
+    progress: Float,
+    hazeState: HazeState,
+    onInstall: () -> Unit,
+    onDetails: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(24.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .shadow(20.dp, shape, ambientColor = Color(0x99000000), spotColor = Color(0xBB000000))
+            .liquidGlass(hazeState, shape, tintColor = Color(0x781A202E), blurRadius = 18.dp, rimAlpha = 1f, sheenAlpha = 0.18f)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x2E5BA8F7))
+                    .border(0.9.dp, Color(0x805BA8F7), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.SystemUpdate, null, tint = Color(0xFF7BC6FF), modifier = Modifier.size(21.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (busy) "Mengunduh v$version..." else "Update tersedia · v$version",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (busy) "Sedang menyiapkan installer..." else "Fitur baru, glassmorphism & perbaikan bug.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DropfastColors.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x1EFFFFFF))
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, "Tutup", tint = DropfastColors.Muted, modifier = Modifier.size(15.dp))
+            }
+        }
+        if (busy) {
+            Box(modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Color(0x2AFFFFFF))) {
+                Box(modifier = Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(4.dp).clip(CircleShape).background(Color(0xFF7BC6FF)))
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(DropfastColors.Accent)
+                        .clickable(onClick = onInstall),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Update sekarang", style = MaterialTheme.typography.labelMedium, color = DropfastColors.OnAccent)
+                }
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .glassButtonPill(active = false, shape = CircleShape)
+                        .clickable(onClick = onDetails)
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Detail", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                }
+            }
         }
     }
 }

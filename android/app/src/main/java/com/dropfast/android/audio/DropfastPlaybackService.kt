@@ -11,6 +11,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -148,8 +149,13 @@ class DropfastPlaybackService : MediaSessionService() {
             bassStrength = lib.bassStrength,
             spatialAudio = lib.spatialAudio,
             autoAdaptive = lib.eqPreset == EqPreset.AUTO,
-            speakerOutput = speaker
+            speakerOutput = speaker,
+            reverbWet = lib.soundReverb,
+            lofiEnabled = lib.soundLofi,
+            orbit8dEnabled = lib.sound8d
         )
+        val spd = lib.soundSpeed.coerceIn(0.75f, 1.25f)
+        player?.playbackParameters = PlaybackParameters(spd, spd)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession

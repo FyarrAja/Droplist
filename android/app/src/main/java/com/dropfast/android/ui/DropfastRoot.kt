@@ -162,10 +162,12 @@ fun DropfastRoot(
     var showIntro by rememberSaveable { mutableStateOf(true) }
     var introAssetsReady by rememberSaveable { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
+    var updateBannerDismissed by rememberSaveable { mutableStateOf(false) }
     var updateChecking by remember { mutableStateOf(false) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(0f) }
     var updateMsg by remember { mutableStateOf("Versi terpasang v${BuildConfig.VERSION_NAME}") }
+    var quizState by remember { mutableStateOf(QuizUiState()) }
 
     fun triggerUpdateCheck(manual: Boolean = false) {
         if (updateBusy || updateChecking) return
@@ -422,8 +424,7 @@ fun DropfastRoot(
     }
 
     LaunchedEffect(activeTab) {
-        if (activeTab == 2 && store.state.value.cookieHeader.isNotBlank() && !libSyncing) {
-            // Avoid hammering YouTube Music and recomposing Library on every tab tap (5-minute cooldown).
+        if (activeTab == 4 && store.state.value.cookieHeader.isNotBlank() && !libSyncing) {
             if (System.currentTimeMillis() - lastAccountSyncMs[0] > 5L * 60L * 1000L) {
                 syncAccountLibrary()
             }
@@ -474,10 +475,14 @@ fun DropfastRoot(
             Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
                 val homeAlpha by animateFloatAsState(if (activeTab == 0 && openedCollection == null) 1f else 0f, tween(170, easing = FastOutSlowInEasing), label = "home-a")
                 val searchAlpha by animateFloatAsState(if (activeTab == 1 && openedCollection == null) 1f else 0f, tween(170, easing = FastOutSlowInEasing), label = "search-a")
-                val libAlpha by animateFloatAsState(if (activeTab == 2 && openedCollection == null) 1f else 0f, tween(170, easing = FastOutSlowInEasing), label = "lib-a")
+                val togetherAlpha by animateFloatAsState(if (activeTab == 2 && openedCollection == null) 1f else 0f, tween(170, easing = FastOutSlowInEasing), label = "tog-a")
+                val quizAlpha by animateFloatAsState(if (activeTab == 3 && openedCollection == null) 1f else 0f, tween(170, easing = FastOutSlowInEasing), label = "quiz-a")
+                val libAlpha by animateFloatAsState(if (activeTab == 4 && openedCollection == null) 1f else 0f, tween(170, easing = FastOutSlowInEasing), label = "lib-a")
                 val homeShift by animateFloatAsState(if (activeTab == 0) 0f else -42f, tween(190, easing = FastOutSlowInEasing), label = "home-x")
                 val searchShift by animateFloatAsState(when { activeTab == 1 -> 0f; activeTab > 1 -> -42f; else -> 42f }, tween(190, easing = FastOutSlowInEasing), label = "search-x")
-                val libShift by animateFloatAsState(if (activeTab == 2) 0f else 42f, tween(190, easing = FastOutSlowInEasing), label = "lib-x")
+                val togetherShift by animateFloatAsState(when { activeTab == 2 -> 0f; activeTab > 2 -> -42f; else -> 42f }, tween(190, easing = FastOutSlowInEasing), label = "tog-x")
+                val quizShift by animateFloatAsState(when { activeTab == 3 -> 0f; activeTab > 3 -> -42f; else -> 42f }, tween(190, easing = FastOutSlowInEasing), label = "quiz-x")
+                val libShift by animateFloatAsState(if (activeTab == 4) 0f else 42f, tween(190, easing = FastOutSlowInEasing), label = "lib-x")
 
                 if (homeAlpha > 0.01f) {
                     Box(
@@ -569,11 +574,71 @@ fun DropfastRoot(
                     }
                 }
 
-                if (libAlpha > 0.01f) {
+                if (togetherAlpha > 0.01f) {
+                    val durMs by remember(playback) {
+                        playback.state.map { it.durationMs }.distinctUntilChanged()
+                    }.collectAsState(initial = playback.state.value.durationMs)
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(if (activeTab == 2 && openedCollection == null) 2f else 0f)
+                            .graphicsLayer {
+                                alpha = togetherAlpha
+                                translationX = togetherShift
+                            }
+                    ) {
+                        TogetherScreen(
+                            library = library,
+                            currentTrack = currentTrack,
+                            durationMs = durMs,
+                            hazeState = backdropHaze,
+                            bottomPadding = bottomPadding,
+                            onSavePrefs = { url, name -> store.setListenPrefs(url, name) },
+                            onOpenWallpaper = { showWallpaper = true },
+                            onOpenAccount = { showProfile = true },
+                            hasUpdateDot = availableUpdate != null
+                        )
+                    }
+                }
+
+                if (quizAlpha > 0.01f) {
+                    val homePool = remember(homeSections) { homeSections.flatMap { it.items }.filter { it.isSong } }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (activeTab == 3 && openedCollection == null) 2f else 0f)
+                            .graphicsLayer {
+                                alpha = quizAlpha
+                                translationX = quizShift
+                            }
+                    ) {
+                        QuizScreen(
+                            library = library,
+                            homePool = homePool,
+                            quiz = quizState,
+                            hazeState = backdropHaze,
+                            bottomPadding = bottomPadding,
+                            onUpdateQuiz = {
+                                quizState = it
+                                if (it.hidingTrack) showPlayer = false
+                            },
+                            onPlaySnippet = {
+                                showPlayer = false
+                                playback.playQuizTrack(it)
+                            },
+                            onRecordPoints = { earned, total -> store.recordQuizPoints(earned, total) },
+                            onOpenWallpaper = { showWallpaper = true },
+                            onOpenAccount = { showProfile = true },
+                            hasUpdateDot = availableUpdate != null
+                        )
+                    }
+                }
+
+                if (libAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (activeTab == 4 && openedCollection == null) 2f else 0f)
                             .graphicsLayer {
                                 alpha = libAlpha
                                 translationX = libShift
@@ -660,7 +725,8 @@ fun DropfastRoot(
                         durationMs = dockState.durationMs,
                         hazeState = backdropHaze,
                         compact = true,
-                        onOpen = { showPlayer = true },
+                        hidden = quizState.hidingTrack,
+                        onOpen = { if (!quizState.hidingTrack) showPlayer = true },
                         onTogglePlay = { playback.togglePlayPause() },
                         onToggleLike = { playback.toggleLikeWithSync(cur) },
                         onNext = { playback.next() },
@@ -680,6 +746,26 @@ fun DropfastRoot(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 AnimatedVisibility(
+                    visible = availableUpdate != null && !updateBannerDismissed && !quizState.hidingTrack,
+                    enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200)),
+                    exit = slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(160))
+                ) {
+                    availableUpdate?.let { upd ->
+                        UpdateAvailableBanner(
+                            version = upd.version,
+                            busy = updateBusy,
+                            progress = updateProgress,
+                            hazeState = backdropHaze,
+                            onInstall = { startInAppUpdate(upd) },
+                            onDetails = {
+                                updateBannerDismissed = true
+                                showProfile = true
+                            },
+                            onDismiss = { updateBannerDismissed = true }
+                        )
+                    }
+                }
+                AnimatedVisibility(
                     visible = currentTrack != null,
                     enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(220)),
                     exit = slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(180))
@@ -694,7 +780,8 @@ fun DropfastRoot(
                             positionMs = dockState.positionMs,
                             durationMs = dockState.durationMs,
                             hazeState = backdropHaze,
-                            onOpen = { showPlayer = true },
+                            hidden = quizState.hidingTrack,
+                            onOpen = { if (!quizState.hidingTrack) showPlayer = true },
                             onTogglePlay = { playback.togglePlayPause() },
                             onToggleLike = { playback.toggleLikeWithSync(cur) },
                             onNext = { playback.next() },
@@ -717,7 +804,7 @@ fun DropfastRoot(
 
         // Full-screen Now Playing sheet with smooth slide + fade
         AnimatedVisibility(
-            visible = showPlayer && currentTrack != null,
+            visible = showPlayer && currentTrack != null && !quizState.hidingTrack,
             enter = slideInVertically(tween(340, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(240)),
             exit = slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(200))
         ) {
@@ -778,6 +865,11 @@ fun DropfastRoot(
                 onSetEqPreset = { playback.setEqPreset(it) },
                 onSetBassBoost = { e, s -> playback.setBassBoost(e, s) },
                 onSetSpatialAudio = { playback.setSpatialAudio(it) },
+                onSetSoundStyle = { playback.setSoundStyle(it) },
+                onSetSoundSpeed = { playback.setSoundSpeed(it) },
+                onSetSoundReverb = { playback.setSoundReverb(it) },
+                onSetSoundLofi = { playback.setSoundLofi(it) },
+                onSetSound8d = { playback.setSound8d(it) },
                 onSetNormalize = { playback.setNormalizeVolume(it) },
                 onSetPreferHighQuality = { playback.setPreferHighQuality(it) },
                 onSetSleepTimer = { playback.setSleepTimer(it) },

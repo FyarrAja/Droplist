@@ -15,6 +15,7 @@ import com.dropfast.android.data.InnerTubeClient
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricsData
 import com.dropfast.android.model.RepeatMode
+import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.StreamInfo
 import com.dropfast.android.model.TrackItem
 import kotlinx.coroutines.CoroutineScope
@@ -508,6 +509,47 @@ class PlaybackController(
     fun setSpatialAudio(enabled: Boolean) {
         store.setSpatialAudio(enabled)
         DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSoundStyle(style: SoundStyle) {
+        store.setSoundStyle(style)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSoundSpeed(speed: Float) {
+        store.setSoundSpeed(speed)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSoundReverb(reverb: Float) {
+        store.setSoundReverb(reverb)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSoundLofi(enabled: Boolean) {
+        store.setSoundLofi(enabled)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSound8d(enabled: Boolean) {
+        store.setSound8d(enabled)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun playQuizTrack(track: TrackItem) {
+        if (!track.isSong) return
+        radioJob?.cancel()
+        unshuffledQueue = listOf(track)
+        _state.value = _state.value.copy(
+            queue = listOf(track),
+            currentIndex = 0,
+            durationMs = track.parsedDurationMs(),
+            positionMs = 0L,
+            error = null
+        )
+        triedFallbackForId = ""
+        retriedCurrentId = ""
+        loadAndPlay(track, 0L)
     }
 
     fun setNormalizeVolume(enabled: Boolean) {

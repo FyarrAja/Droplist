@@ -1,0 +1,39 @@
+package com.dropfast.android
+
+import com.dropfast.android.data.DEFAULT_RELAY_URL
+import com.dropfast.android.data.ListenRelayClient
+import com.dropfast.android.model.SoundStyle
+import com.dropfast.android.model.TrackItem
+import com.dropfast.android.ui.buildQuizRound
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ListenAndQuizTest {
+    @Test
+    fun cleanRelayUrlMigratesLocalhostAndRejectsBadScheme() {
+        assertEquals(DEFAULT_RELAY_URL, ListenRelayClient.cleanRelayUrl("").getOrNull())
+        assertEquals(DEFAULT_RELAY_URL, ListenRelayClient.cleanRelayUrl("http://127.0.0.1:8787").getOrNull())
+        assertTrue(ListenRelayClient.cleanRelayUrl("ftp://bad").isFailure)
+    }
+
+    @Test
+    fun buildQuizRoundIncludesAnswerAndUniqueChoices() {
+        val pool = (1..6).map { TrackItem(title = "Song $it", artist = "Artist $it", videoId = "v$it") }
+        val round = buildQuizRound(pool, 0)
+        assertNotNull(round)
+        assertEquals(4, round!!.choices.size)
+        assertEquals(4, round.choices.map { it.videoId }.distinct().size)
+        assertTrue(round.choices.any { it.videoId == round.answer.videoId })
+    }
+
+    @Test
+    fun soundStylesHaveTenModesWithValidRanges() {
+        assertEquals(10, SoundStyle.entries.size)
+        SoundStyle.entries.forEach { st ->
+            assertTrue(st.speed in 0.75f..1.25f)
+            assertTrue(st.reverb in 0f..1f)
+        }
+    }
+}
