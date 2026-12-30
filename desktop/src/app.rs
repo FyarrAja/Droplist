@@ -518,6 +518,7 @@ pub enum Action {
     SetLyricStyle(LyricStyle),
     ToggleFullscreenLyrics(bool),
     ToggleSleepClock(bool),
+    DismissUpdateBanner,
     SetAccentTheme(AccentTheme),
     SetSettingsCategory(SettingsCategory),
     ExportBackup,
@@ -682,6 +683,7 @@ pub struct App {
     pub update_checking: bool,
     pub update_status: String,
     pub updates_unread: bool,
+    pub update_banner_dismissed: bool,
     pub installed_notes: Vec<String>,
     pub beta_supported: bool,
     pub discord_linked: Option<bool>,
@@ -879,6 +881,7 @@ impl App {
             update_checking: false,
             update_status: format!("On v{VERSION}. Check GitHub Releases for newer builds."),
             updates_unread: fresh_version,
+            update_banner_dismissed: false,
             installed_notes: release_notes(RELEASE_NOTES),
             beta_supported: false,
             discord_linked: None,
@@ -2261,6 +2264,9 @@ impl App {
                     self.sleep_clock_open = false;
                     self.saved.lyrics_open = true;
                 }
+            }
+            Action::DismissUpdateBanner => {
+                self.update_banner_dismissed = true;
             }
             Action::ToggleSleepClock(open) => {
                 self.sleep_clock_open = open;
@@ -3824,6 +3830,7 @@ impl App {
             update_checking: false,
             update_status: format!("On v{VERSION}."),
             updates_unread: false,
+            update_banner_dismissed: false,
             installed_notes: Vec::new(),
             beta_supported: false,
             discord_linked: None,

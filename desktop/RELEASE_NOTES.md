@@ -1,4 +1,6 @@
-- Redesigned the What's New card with a solid dark layout, version badge, grouped Desktop and Android highlights, icons, and a Got it button
-- Desktop lyrics now switch font styles and song-vibe colors dynamically per line like Android
-- Android: added a live HTTPS domain lock bar and local-session privacy notice to the optional Google sign-in screen
-- Fixed close button tooltip overlap on the What's New card
+- Restored translucent smoked glassmorphism across Listen Together, Quiz, Updates, Settings, modals, popups, and the notice toast
+- Added a larger frosted-glass bottom update banner above the player bar when a newer release is available, with Install now, Details, and dismiss controls
+- Listen Together now uses the secure Cloudflare Workers HTTPS relay by default for cross-network listening, with per-member token auth, URL sanitization, rate limits, and 6-hour auto-cleanup
+- Live chat now shows circular profile avatars (YouTube Music photo or unique color initial), host crown, and your full sender name alongside You
+- Fixed Guess the Song anti-cheat masking across the player bar, queue, lyrics, desktop overlay, Windows SMTC, and Discord Rich Presence, plus a 48-tick circular countdown ring and accurate bonus scoring
+- Fixed star and sparkle reaction icons in Listen Together

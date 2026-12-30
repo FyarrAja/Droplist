@@ -266,12 +266,35 @@ fn surface_tint(app: &App, ctx: &egui::Context, opacity: f32) -> Color32 {
     glass(base.r(), base.g(), base.b(), (opacity.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
+fn glass_card_fill(app: &App, ctx: &egui::Context) -> Color32 {
+    let base = surface_tint(app, ctx, 1.0);
+    let frosted = base.lerp_to_gamma(Color32::WHITE, 0.045);
+    glass(frosted.r(), frosted.g(), frosted.b(), 94)
+}
+
+fn glass_pill_fill(app: &App, ctx: &egui::Context) -> Color32 {
+    let base = surface_tint(app, ctx, 1.0);
+    let frosted = base.lerp_to_gamma(Color32::WHITE, 0.06);
+    glass(frosted.r(), frosted.g(), frosted.b(), 116)
+}
+
+fn glass_modal_fill(app: &App, ctx: &egui::Context) -> Color32 {
+    let base = surface_tint(app, ctx, 1.0);
+    let frosted = base.lerp_to_gamma(Color32::WHITE, 0.055);
+    glass(frosted.r(), frosted.g(), frosted.b(), 156)
+}
+
 fn top_edge_highlight(painter: &egui::Painter, rect: Rect, radius: f32) {
     let inset = radius.max(12.0).min(rect.width() * 0.45);
     painter.hline(
         (rect.left() + inset)..=(rect.right() - inset),
         rect.top() + 1.0,
-        Stroke::new(1.0_f32, veil(0.14)),
+        Stroke::new(1.0_f32, veil(0.32)),
+    );
+    painter.hline(
+        (rect.left() + inset)..=(rect.right() - inset),
+        rect.bottom() - 1.0,
+        Stroke::new(1.0_f32, shade(0.24)),
     );
 }
 
@@ -1384,6 +1407,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     wallpaper_dialog(app, ctx, &mut out);
     fullscreen_lyrics_overlay(app, ctx, &mut out);
     sleep_clock_overlay(app, ctx, &mut out);
+    update_banner(app, ctx, &mut out);
     notice(app, ctx, &mut out);
     out
 }
@@ -3835,7 +3859,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
     if app.search_history_open && !rows.is_empty() {
         let has_history = rows.iter().any(|(_, is_hist)| *is_hist);
-        let popup_fill = surface_tint(app, ui.ctx(), 1.0);
+        let popup_fill = glass_modal_fill(app, ui.ctx());
         let popup = egui::Area::new(Id::new("search-history-popup"))
             .fixed_pos(pos2(field.left(), field.bottom() + 6.0))
             .order(egui::Order::Foreground)
@@ -5976,7 +6000,7 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
 }
 
 fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
-    let modal_fill = surface_tint(app, ctx, 1.0);
+    let modal_fill = glass_modal_fill(app, ctx);
     let Some(editor) = &mut app.folder_editor else { return };
     let frame = Frame::new()
         .fill(modal_fill)
@@ -6067,7 +6091,7 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
 }
 
 fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
-    let modal_fill = surface_tint(app, ctx, 1.0);
+    let modal_fill = glass_modal_fill(app, ctx);
     let Some(editor) = &mut app.tag_editor else { return };
     let browse_id = editor.item.browse_id.clone();
     let title = editor.item.title.clone();
@@ -6631,7 +6655,7 @@ fn backup_section(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(SETTINGS_WIDTH);
     let pad_x = ((full - width) * 0.5).max(0.0);
-    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let card_fill = glass_card_fill(app, ui.ctx());
     ui.horizontal(|ui| {
         if pad_x > 0.0 {
             ui.add_space(pad_x);
@@ -8039,7 +8063,7 @@ fn wallpaper_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
     let mut trigger: Option<(String, &'static str, &'static str, u32)> = None;
     let mut closed = false;
     let frame = Frame::new()
-        .fill(surface_tint(app, ctx, 1.0))
+        .fill(glass_modal_fill(app, ctx))
         .stroke(Stroke::new(1.0, GLASS_RIM))
         .corner_radius(22)
         .inner_margin(Margin::same(24));
@@ -8320,7 +8344,7 @@ fn wallpaper_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
 }
 
 fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
-    let modal_fill = surface_tint(app, ctx, 1.0);
+    let modal_fill = glass_modal_fill(app, ctx);
     let Some(sign_in) = &mut app.sign_in else { return };
     let browser_label = sign_in
         .browsers
@@ -8493,7 +8517,7 @@ fn browser_picker(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         return;
     };
     let frame = Frame::new()
-        .fill(surface_tint(app, ctx, 1.0))
+        .fill(glass_modal_fill(app, ctx))
         .stroke(Stroke::new(1.0, GLASS_RIM))
         .corner_radius(18)
         .inner_margin(Margin::same(26));
@@ -9100,7 +9124,7 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         painter.rect_filled(
             pill,
             18.0,
-            surface_tint(app, ui.ctx(), 1.0).lerp_to_gamma(Color32::WHITE, 0.08 * hover),
+            glass_pill_fill(app, ui.ctx()).lerp_to_gamma(Color32::WHITE, 0.08 * hover),
         );
         painter.rect_stroke(pill, 18.0, Stroke::new(1.0, veil(0.18)), StrokeKind::Inside);
         painter.text(
@@ -10105,21 +10129,124 @@ fn paint_scrubber(ctx: &egui::Context, scrub: &Scrub) {
     value_bubble(ctx, Id::new("scrub-time"), tip, clock(ms), scrub.hover);
 }
 
+fn update_banner(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    if app.update_banner_dismissed || app.quiz_hiding_track() || *app.route() == Route::Updates {
+        return;
+    }
+    let ver = app.update.clone().unwrap_or_default();
+    if ver.is_empty() && !app.updating {
+        return;
+    }
+    let vw = ctx.content_rect().width();
+    let width = (vw - 48.0).clamp(360.0, 620.0);
+    let accent = accent_color(app, ctx);
+    let fill = glass_modal_fill(app, ctx);
+    egui::Area::new(Id::new("update-banner"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -(BAR_HEIGHT + 24.0)))
+        .show(ctx, |ui| {
+            let card = Frame::new()
+                .fill(fill)
+                .stroke(Stroke::new(1.0_f32, veil(0.28)))
+                .corner_radius(CornerRadius::same(22))
+                .inner_margin(Margin::symmetric(20, 16))
+                .shadow(Shadow {
+                    offset: [0, 12],
+                    blur: 30,
+                    spread: 0,
+                    color: shade(0.36),
+                })
+                .show(ui, |ui| {
+                    let inner_w = width - 40.0;
+                    ui.set_width(inner_w);
+                    ui.horizontal(|ui| {
+                        let (ic, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
+                        ui.painter().circle(ic.center(), 23.0, accent.gamma_multiply(0.20), Stroke::new(1.0_f32, accent.gamma_multiply(0.45)));
+                        ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon::ARROW_CIRCLE_UP, glyph(23.0), accent);
+                        ui.add_space(12.0);
+                        let text_w = (inner_w - 306.0).max(120.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(text_w);
+                            let heading = if app.updating {
+                                "Downloading update...".to_owned()
+                            } else {
+                                format!("Update available · v{ver}")
+                            };
+                            let sub = if app.updating {
+                                app.update_status.clone()
+                            } else {
+                                "Glassmorphism polish, online Listen Together & fixes.".to_owned()
+                            };
+                            ui.add_space(2.0);
+                            label(ui, ui.cursor().min, Align2::LEFT_TOP, &heading, bold(15.5), TEXT, text_w);
+                            ui.add_space(21.0);
+                            label(ui, ui.cursor().min, Align2::LEFT_TOP, &sub, sans(12.0), MUTED, text_w);
+                            ui.add_space(16.0);
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let (cr, cresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                            let ch = hover_of(ui, &cresp);
+                            if ch > 0.01 {
+                                ui.painter().circle_filled(cr.center(), 14.0, veil(0.10 * ch));
+                            }
+                            ui.painter().text(cr.center(), Align2::CENTER_CENTER, icon::X, glyph(13.5), MUTED.lerp_to_gamma(TEXT, ch));
+                            if cresp.on_hover_text("Dismiss").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                out.push(Action::DismissUpdateBanner);
+                            }
+                            ui.add_space(4.0);
+                            let (dr, dresp) = ui.allocate_exact_size(vec2(76.0, 36.0), Sense::click());
+                            let dh = hover_of(ui, &dresp);
+                            ui.painter().rect(dr, 18.0, glass_pill_fill(app, ctx).lerp_to_gamma(Color32::WHITE, 0.08 * dh), Stroke::new(1.0_f32, veil(0.22)), StrokeKind::Inside);
+                            ui.painter().text(dr.center(), Align2::CENTER_CENTER, "Details", medium(12.5), TEXT);
+                            if dresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                out.push(Action::Go(Route::Updates));
+                            }
+                            ui.add_space(6.0);
+                            let (pr, presp) = ui.allocate_exact_size(vec2(120.0, 36.0), Sense::click());
+                            let ph = hover_of(ui, &presp);
+                            let pfill = if app.updating {
+                                accent.gamma_multiply(0.45)
+                            } else {
+                                accent.lerp_to_gamma(Color32::WHITE, 0.12 * ph)
+                            };
+                            ui.painter().rect_filled(pr, 18.0, pfill);
+                            let plabel = if app.updating { "Installing..." } else { "Update now" };
+                            ui.painter().text(pr.center(), Align2::CENTER_CENTER, plabel, bold(12.5), ON_ACCENT);
+                            if !app.updating && presp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                match crate::update::plan() {
+                                    crate::update::Plan::InPlace => out.push(Action::GetUpdate),
+                                    _ => out.push(Action::OpenRelease),
+                                }
+                            }
+                        });
+                    });
+                });
+            top_edge_highlight(ui.painter(), card.response.rect, 22.0);
+        });
+}
+
 fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
     let Some(notice) = &app.notice else { return };
+    let banner_up = !app.update_banner_dismissed
+        && !app.quiz_hiding_track()
+        && *app.route() != Route::Updates
+        && (app.update.is_some() || app.updating);
+    let offset_y = if banner_up { -(BAR_HEIGHT + 124.0) } else { -(BAR_HEIGHT + 30.0) };
+    let fill = glass_modal_fill(app, ctx);
     egui::Area::new(Id::new("notice"))
         .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -(BAR_HEIGHT + 30.0)))
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, offset_y))
         .interactable(notice.action.is_some())
         .show(ctx, |ui| {
-            let text = fit(ui, &notice.text, medium(13.5), PANEL, 420.0, 2);
-            let button = notice.action.as_ref().map(|(name, _)| fit(ui, name, bold(13.0), TEXT, 160.0, 1));
+            let text = fit(ui, &notice.text, medium(13.5), TEXT, 420.0, 2);
+            let button = notice.action.as_ref().map(|(name, _)| fit(ui, name, bold(13.0), ON_ACCENT, 160.0, 1));
             let button_width = button.as_ref().map_or(0.0, |name| name.size().x + 28.0 + 14.0);
             let height = (text.size().y + 24.0).max(44.0);
             let (toast, _) = ui.allocate_exact_size(vec2(20.0 + text.size().x + button_width + 20.0, height), Sense::hover());
-            ui.painter().rect_filled(toast, 22.0, TEXT);
+            ui.painter().rect(toast, 22.0, fill, Stroke::new(1.0_f32, veil(0.26)), StrokeKind::Inside);
+            top_edge_highlight(ui.painter(), toast, 22.0);
             ui.painter()
-                .galley(pos2(toast.left() + 20.0, toast.center().y - text.size().y / 2.0), text, PANEL);
+                .galley(pos2(toast.left() + 20.0, toast.center().y - text.size().y / 2.0), text, TEXT);
             let (Some(name), Some((hint, action))) = (button, &notice.action) else {
                 return;
             };
@@ -10129,10 +10256,9 @@ fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             );
             let response = ui.interact(slot, Id::new("notice-action"), Sense::click());
             let hover = hover_of(ui, &response);
-            ui.painter().rect_filled(slot, 15.0, PANEL.lerp_to_gamma(ACCENT, hover));
-            let ink = TEXT.lerp_to_gamma(ON_ACCENT, hover);
+            ui.painter().rect_filled(slot, 15.0, ACCENT.lerp_to_gamma(Color32::WHITE, 0.12 * hover));
             ui.painter()
-                .galley_with_override_text_color(slot.center() - name.size() / 2.0, name, ink);
+                .galley_with_override_text_color(slot.center() - name.size() / 2.0, name, ON_ACCENT);
             describe(&response, hint);
             if response.clicked() {
                 out.push(action.clone());
@@ -10191,7 +10317,7 @@ fn updates_view(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(SETTINGS_WIDTH);
     let pad_x = ((full - width) * 0.5).max(0.0);
-    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let card_fill = glass_card_fill(app, ui.ctx());
     let (general, android) = split_release_notes(&app.installed_notes);
 
     ui.add_space(6.0);
@@ -10784,7 +10910,8 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(1040.0);
     let pad_x = ((full - width) * 0.5).max(0.0);
-    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let card_fill = glass_card_fill(app, ui.ctx());
+    let pill_fill = glass_pill_fill(app, ui.ctx());
     let accent = accent_color(app, ui.ctx());
     let copied_at = Id::new("listen-copied-badge");
 
@@ -10801,14 +10928,15 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                     .is_some_and(|t| ui.input(|i| i.time) - t < 1.6);
 
                 let (hr, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
+                label(ui, hr.left_center() + vec2(0.0, 2.0), Align2::LEFT_CENTER, &room.name, display(42.0), shade(0.55), width - 120.0);
                 label(ui, hr.left_center(), Align2::LEFT_CENTER, &room.name, display(42.0), TEXT, width - 120.0);
                 let sync_slot = Rect::from_center_size(pos2(hr.right() - 56.0, hr.center().y), Vec2::splat(36.0));
-                ui.painter().circle(sync_slot.center(), 18.0, card_fill, Stroke::new(1.0_f32, veil(0.16)));
+                ui.painter().circle(sync_slot.center(), 18.0, pill_fill, Stroke::new(1.0_f32, veil(0.24)));
                 if icon_button(ui, sync_slot, Id::new("room-sync"), icon::ARROWS_CLOCKWISE, glyph(15.5), TEXT, "Sync room").clicked() {
                     out.push(Action::ListenSyncNow);
                 }
                 let leave_slot = Rect::from_center_size(pos2(hr.right() - 14.0, hr.center().y), Vec2::splat(36.0));
-                ui.painter().circle(leave_slot.center(), 18.0, card_fill, Stroke::new(1.0_f32, veil(0.16)));
+                ui.painter().circle(leave_slot.center(), 18.0, pill_fill, Stroke::new(1.0_f32, veil(0.24)));
                 if icon_button(ui, leave_slot, Id::new("room-leave"), icon::SIGN_OUT, glyph(15.5), rgb(0xF07B7B), "Leave room").clicked() {
                     out.push(Action::ListenLeave);
                 }
@@ -10817,33 +10945,35 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                 let (mr, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
                 let mut mx = mr.left();
                 let my = mr.center().y;
-                ui.painter().circle_filled(pos2(mx + 6.0, my), 4.5, rgb(0x4AD48F));
-                mx += 16.0;
                 let listen_txt = format!("{} listening", room.members.len());
-                let lg = ui.painter().layout_no_wrap(listen_txt, medium(13.0), TEXT);
-                let lw = lg.size().x;
-                ui.painter().galley(pos2(mx, my - lg.size().y * 0.5), lg, TEXT);
-                mx += lw + 18.0;
+                let lg = ui.painter().layout_no_wrap(listen_txt, medium(12.5), TEXT);
+                let lp_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2(lg.size().x + 36.0, 26.0));
+                ui.painter().rect(lp_r, 13.0, pill_fill, Stroke::new(1.0_f32, veil(0.20)), StrokeKind::Inside);
+                ui.painter().circle_filled(pos2(lp_r.left() + 14.0, my), 4.0, rgb(0x4AD48F));
+                ui.painter().galley(pos2(lp_r.left() + 24.0, my - lg.size().y * 0.5), lg, TEXT);
+                mx = lp_r.right() + 8.0;
 
                 if app.listen.is_host() {
-                    ui.painter().text(pos2(mx + 6.0, my), Align2::CENTER_CENTER, icon::CROWN, glyph(13.5), rgb(0xF0BA58));
-                    let hg = ui.painter().layout_no_wrap("Host".to_owned(), medium(13.0), rgb(0xF0BA58));
-                    let hw = hg.size().x;
-                    ui.painter().galley(pos2(mx + 18.0, my - hg.size().y * 0.5), hg, rgb(0xF0BA58));
-                    mx += hw + 34.0;
+                    let hg = ui.painter().layout_no_wrap("Host".to_owned(), medium(12.5), rgb(0xF0BA58));
+                    let hp_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2(hg.size().x + 38.0, 26.0));
+                    ui.painter().rect(hp_r, 13.0, pill_fill, Stroke::new(1.0_f32, rgb(0xF0BA58).gamma_multiply(0.35)), StrokeKind::Inside);
+                    ui.painter().text(pos2(hp_r.left() + 14.0, my), Align2::CENTER_CENTER, icon::CROWN, glyph(13.0), rgb(0xF0BA58));
+                    ui.painter().galley(pos2(hp_r.left() + 25.0, my - hg.size().y * 0.5), hg, rgb(0xF0BA58));
+                    mx = hp_r.right() + 8.0;
                 } else {
-                    let mg = ui.painter().layout_no_wrap("Member".to_owned(), sans(13.0), MUTED);
-                    let mw = mg.size().x;
-                    ui.painter().galley(pos2(mx, my - mg.size().y * 0.5), mg, MUTED);
-                    mx += mw + 18.0;
+                    let mg = ui.painter().layout_no_wrap("Member".to_owned(), sans(12.5), MUTED);
+                    let mp_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2(mg.size().x + 24.0, 26.0));
+                    ui.painter().rect(mp_r, 13.0, pill_fill, Stroke::new(1.0_f32, veil(0.20)), StrokeKind::Inside);
+                    centered_galley(ui, mp_r, mg, MUTED);
+                    mx = mp_r.right() + 8.0;
                 }
 
                 let code_lbl = if is_copied { "Copied!".to_owned() } else { room.code.clone() };
                 let cg = ui.painter().layout_no_wrap(code_lbl, bold(12.5), if is_copied { ON_ACCENT } else { TEXT });
                 let code_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2(cg.size().x + 36.0, 26.0));
                 let code_resp = ui.interact(code_r, Id::new("room-copy"), Sense::click());
-                let code_fill = if is_copied { accent } else { card_fill };
-                ui.painter().rect(code_r, 13.0, code_fill, Stroke::new(1.0_f32, veil(0.2)), StrokeKind::Inside);
+                let code_fill = if is_copied { accent } else { pill_fill };
+                ui.painter().rect(code_r, 13.0, code_fill, Stroke::new(1.0_f32, veil(0.22)), StrokeKind::Inside);
                 ui.painter().galley(pos2(code_r.left() + 12.0, my - cg.size().y * 0.5), cg, if is_copied { ON_ACCENT } else { TEXT });
                 ui.painter().text(pos2(code_r.right() - 14.0, my), Align2::CENTER_CENTER, if is_copied { icon::CHECK } else { icon::COPY }, glyph(12.0), if is_copied { ON_ACCENT } else { MUTED });
                 if code_resp.on_hover_text("Copy room code").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -10851,14 +10981,14 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                     let now = ui.input(|i| i.time);
                     ui.data_mut(|d| d.insert_temp(copied_at, now));
                 }
-                mx = code_r.right() + 10.0;
+                mx = code_r.right() + 8.0;
 
                 if let Some(lan) = &app.listen.lan_url {
                     let lan_g = ui.painter().layout_no_wrap(lan.clone(), sans(11.5), MUTED);
                     let lan_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2((lan_g.size().x + 48.0).min(mr.right() - mx), 26.0));
                     if lan_r.width() > 90.0 {
                         let lan_resp = ui.interact(lan_r, Id::new("room-copy-lan"), Sense::click());
-                        ui.painter().rect(lan_r, 13.0, card_fill, Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                        ui.painter().rect(lan_r, 13.0, pill_fill, Stroke::new(1.0_f32, veil(0.18)), StrokeKind::Inside);
                         ui.painter().text(pos2(lan_r.left() + 12.0, my), Align2::CENTER_CENTER, icon::WIFI_HIGH, glyph(12.0), accent);
                         label(ui, pos2(lan_r.left() + 24.0, my), Align2::LEFT_CENTER, lan, sans(11.5), MUTED, lan_r.width() - 44.0);
                         ui.painter().text(pos2(lan_r.right() - 12.0, my), Align2::CENTER_CENTER, icon::COPY, glyph(11.5), FAINT);
@@ -10874,7 +11004,7 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                 let hero_inner = width - 48.0;
                 let hero = Frame::new()
                     .fill(card_fill)
-                    .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                    .stroke(Stroke::new(1.0_f32, veil(0.22)))
                     .corner_radius(CornerRadius::same(22))
                     .inner_margin(Margin::same(24))
                     .show(ui, |ui| {
@@ -10969,7 +11099,7 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                         ui.set_width(left_w);
                         let qcard = Frame::new()
                             .fill(card_fill)
-                            .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                            .stroke(Stroke::new(1.0_f32, veil(0.22)))
                             .corner_radius(CornerRadius::same(18))
                             .inner_margin(Margin::same(20))
                             .show(ui, |ui| {
@@ -11010,7 +11140,7 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
 
                         let mcard = Frame::new()
                             .fill(card_fill)
-                            .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                            .stroke(Stroke::new(1.0_f32, veil(0.22)))
                             .corner_radius(CornerRadius::same(18))
                             .inner_margin(Margin::same(20))
                             .show(ui, |ui| {
@@ -11052,7 +11182,7 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                         ui.set_width(right_w);
                         let ccard = Frame::new()
                             .fill(card_fill)
-                            .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                            .stroke(Stroke::new(1.0_f32, veil(0.22)))
                             .corner_radius(CornerRadius::same(18))
                             .inner_margin(Margin::same(20))
                             .show(ui, |ui| {
@@ -11120,8 +11250,8 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                                                     (av_r, br)
                                                 };
                                                 draw_user_avatar(ui, &app.art, av_r, &msg.name, sender_avatar, sender_tint);
-                                                let bfill = if mine { accent.gamma_multiply(0.20) } else { veil(0.07) };
-                                                let bstroke = if mine { accent.gamma_multiply(0.36) } else { veil(0.11) };
+                                                let bfill = if mine { accent.gamma_multiply(0.24) } else { glass(255, 255, 255, 22) };
+                                                let bstroke = if mine { accent.gamma_multiply(0.42) } else { veil(0.18) };
                                                 ui.painter().rect(br, 12.0, bfill, Stroke::new(1.0_f32, bstroke), StrokeKind::Inside);
                                                 let mut nx = br.left() + 11.0;
                                                 if is_sender_host {
@@ -11137,20 +11267,56 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                                     });
 
                                 ui.add_space(10.0);
+                                let last_react_id = Id::new("room-last-react-id");
+                                let last_react_at = Id::new("room-last-react-at");
+                                let last_react_kind = Id::new("room-last-react-kind");
+                                if let Some(last) = room.reactions.last() {
+                                    let prev_id = ui.data(|d| d.get_temp::<String>(last_react_id));
+                                    if prev_id.as_deref() != Some(last.id.as_str()) {
+                                        let now = ui.input(|i| i.time);
+                                        ui.data_mut(|d| {
+                                            d.insert_temp(last_react_id, last.id.clone());
+                                            d.insert_temp(last_react_at, now);
+                                            d.insert_temp(last_react_kind, last.kind.clone());
+                                        });
+                                    }
+                                }
+                                let burst_t = ui
+                                    .data(|d| d.get_temp::<f64>(last_react_at))
+                                    .map(|t| (ui.input(|i| i.time) - t) as f32)
+                                    .filter(|dt| *dt >= 0.0 && *dt < 1.5);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     for kind in ["heart", "fire", "star", "music", "sparkle"] {
+                                        let count = room.reactions.iter().filter(|r| r.kind == kind).count();
                                         let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                                         let hv = hover_of(ui, &rresp);
-                                        ui.painter().circle(rr.center(), 16.0, veil(0.06 + 0.08 * hv), Stroke::new(1.0_f32, veil(0.12 + 0.1 * hv)));
-                                        ui.painter().text(rr.center(), Align2::CENTER_CENTER, reaction_icon(kind), glyph(14.5), if hv > 0.2 { accent } else { MUTED });
+                                        let active_col = if count > 0 || hv > 0.2 { accent } else { MUTED };
+                                        ui.painter().circle(rr.center(), 16.0, pill_fill.lerp_to_gamma(Color32::WHITE, 0.08 * hv), Stroke::new(1.0_f32, veil(0.18 + 0.12 * hv)));
+                                        ui.painter().text(rr.center(), Align2::CENTER_CENTER, reaction_icon(kind), glyph(14.5), active_col);
+                                        if count > 0 {
+                                            let badge = pos2(rr.right() - 4.0, rr.top() + 5.0);
+                                            ui.painter().circle_filled(badge, 7.0, accent);
+                                            ui.painter().text(badge, Align2::CENTER_CENTER, format!("{}", count.min(99)), bold(8.5), ON_ACCENT);
+                                        }
+                                        if let Some(dt) = burst_t {
+                                            let same = ui.data(|d| d.get_temp::<String>(last_react_kind)).as_deref() == Some(kind);
+                                            if same {
+                                                let p = (dt / 1.5).clamp(0.0, 1.0);
+                                                let drift = (dt * 6.0).sin() * 7.0;
+                                                let pos = pos2(rr.center().x + drift, rr.top() - 8.0 - p * 86.0);
+                                                let fade = 1.0 - p;
+                                                ui.painter().text(pos, Align2::CENTER_CENTER, reaction_icon(kind), glyph(20.0 + 6.0 * fade), accent.gamma_multiply(fade));
+                                                ui.ctx().request_repaint_after(Duration::from_millis(16));
+                                            }
+                                        }
                                         if rresp.on_hover_text(kind).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                             out.push(Action::ListenReact(kind.to_owned()));
                                         }
                                     }
                                     if let Some(last) = room.reactions.last() {
                                         ui.add_space(4.0);
-                                        let (cr, _) = ui.allocate_exact_size(vec2((cw - 196.0).max(60.0), 28.0), Sense::hover());
+                                        let (cr, _) = ui.allocate_exact_size(vec2((cw - 204.0).max(60.0), 28.0), Sense::hover());
                                         ui.painter().text(pos2(cr.left() + 8.0, cr.center().y), Align2::LEFT_CENTER, reaction_icon(&last.kind), glyph(13.0), accent);
                                         label(ui, pos2(cr.left() + 24.0, cr.center().y), Align2::LEFT_CENTER, &last.member_name, sans(11.5), FAINT, cr.width() - 28.0);
                                     }
@@ -11170,8 +11336,8 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                                             .text_color(TEXT)
                                             .hint_text(RichText::new("Write a message...").color(FAINT)),
                                     );
-                                    let focus = if edit.has_focus() { accent.gamma_multiply(0.6) } else { veil(0.14) };
-                                    ui.painter().set(bg, RectShape::new(edit.rect, 18.0, veil(0.06), Stroke::new(1.0_f32, focus), StrokeKind::Inside));
+                                    let focus = if edit.has_focus() { accent.gamma_multiply(0.6) } else { veil(0.20) };
+                                    ui.painter().set(bg, RectShape::new(edit.rect, 18.0, shade(0.24), Stroke::new(1.0_f32, focus), StrokeKind::Inside));
                                     if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                                         out.push(Action::ListenSendChat);
                                     }
@@ -11189,6 +11355,7 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                 });
             } else {
                 let (title, _) = ui.allocate_exact_size(vec2(width, 80.0), Sense::hover());
+                label(ui, pos2(title.left(), title.top() + 6.0), Align2::LEFT_TOP, "Listen Together", display(44.0), shade(0.55), width);
                 label(ui, pos2(title.left(), title.top() + 4.0), Align2::LEFT_TOP, "Listen Together", display(44.0), TEXT, width);
                 label(
                     ui,
@@ -11392,7 +11559,7 @@ fn quiz_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(980.0);
     let pad_x = ((full - width) * 0.5).max(0.0);
-    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let card_fill = glass_card_fill(app, ui.ctx());
     let accent = accent_color(app, ui.ctx());
     let stats = features::compute_stats(&app.saved.liked, &app.saved.recent, &app.saved.search_history);
 
@@ -11419,6 +11586,7 @@ fn quiz_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
             ui.set_width(width);
             ui.add_space(8.0);
             let (title, _) = ui.allocate_exact_size(vec2(width, 80.0), Sense::hover());
+            label(ui, pos2(title.left(), title.top() + 6.0), Align2::LEFT_TOP, "Guess the Song", display(44.0), shade(0.55), width);
             label(ui, pos2(title.left(), title.top() + 4.0), Align2::LEFT_TOP, "Guess the Song", display(44.0), TEXT, width);
             label(
                 ui,
