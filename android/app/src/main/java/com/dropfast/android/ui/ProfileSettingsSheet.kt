@@ -80,21 +80,24 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
 import com.dropfast.android.audio.DropfastPlaybackService
+import com.dropfast.android.audio.MixUiState
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.BuildConfig
 import com.dropfast.android.data.ReleaseUpdate
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
+import com.dropfast.android.model.TrackItem
+import com.dropfast.android.model.TransitionMode
 import dev.chrisbanes.haze.HazeState
 import java.io.File
 
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Tombol Refresh & Leave di Dengar Bareng diperbesar (42dp) dan dipisah ke 2 baris agar tidak terjepit di layar HP",
-    "Tombol & input manual Relay dihapus di Android: koneksi otomatis terkunci ke server Cloudflare HTTPS yang aman",
-    "Sinkronisasi musik real-time di Dengar Bareng lintas tab + DJ Sound Mixer (rotary knob Speed, Filter, Reverb, Bass + FX pads)"
+    "Mix & EQ Studio terpadu: slider sentuh (bukan knob putar), Mix 2 lagu A ke B dengan dual-player crossfade nyata, dan mode transisi Halus/Klub/Lo-Fi/Cepat",
+    "Equalizer 7-Band interaktif dengan kurva langsung, fader -9 s/d +9 dB, preset Custom, Reset, dan tombol A/B Asli",
+    "Smart Shuffle & Radio: filter bahasa/varian & rank-weighted agar tidak lompat ke lagu beda genre (misal Best Friend ke lagu acak)"
 )
 
 @Composable
@@ -102,13 +105,23 @@ fun ProfileSettingsSheet(
     library: PersistedLibrary,
     sleepMinutesLeft: Int?,
     hazeState: HazeState,
+    currentTrack: TrackItem? = null,
+    mixState: MixUiState = MixUiState(),
+    mixCandidates: List<TrackItem> = emptyList(),
     onDismiss: () -> Unit,
     onOpenLogin: () -> Unit,
     onLogout: () -> Unit,
     onOpenWallpaper: () -> Unit,
     onSetEqPreset: (EqPreset) -> Unit,
+    onSetCustomBand: (Int, Float) -> Unit = { _, _ -> },
     onSetBassBoost: (Boolean, Int) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
+    onSetSoundBypass: (Boolean) -> Unit = {},
+    onStartMix: (TrackItem) -> Unit = {},
+    onCancelMix: () -> Unit = {},
+    onMixBlendChange: (Float) -> Unit = {},
+    onSetTransitionMode: (TransitionMode) -> Unit = {},
+    onSetAutomixSecs: (Int) -> Unit = {},
     onSetSoundStyle: (SoundStyle) -> Unit = {},
     onSetSoundSpeed: (Float) -> Unit = {},
     onSetSoundFilter: (Float) -> Unit = {},
@@ -276,37 +289,34 @@ fun ProfileSettingsSheet(
                                             SegPill("AAC", !library.preferHighQuality) { onSetPreferHighQuality(false) }
                                         }
                                     }
-                                    GroupDivider()
-                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                            IconBadge(Icons.Rounded.Tune)
-                                            Column {
-                                                Text("Preset Equalizer", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
-                                                val routeLabel = if (DropfastPlaybackService.isSpeakerRoute) "Speaker Aman" else "Headphone/BT"
-                                                Text("Auto-adaptif · $routeLabel · bebas clipping", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
-                                            }
-                                        }
-                                        val presets = EqPreset.entries.filter { it != EqPreset.CUSTOM }
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            presets.take(3).forEach { p -> ChipChoice(p.label, library.eqPreset == p, Modifier.weight(1f)) { onSetEqPreset(p) } }
-                                        }
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            presets.drop(3).forEach { p -> ChipChoice(p.label, library.eqPreset == p, Modifier.weight(1f)) { onSetEqPreset(p) } }
-                                        }
-                                    }
-                                    GroupDivider()
-                                    DjMixerPanel(
-                                        library = library,
-                                        onSetSoundStyle = onSetSoundStyle,
-                                        onSetSoundSpeed = onSetSoundSpeed,
-                                        onSetSoundFilter = onSetSoundFilter,
-                                        onSetSoundReverb = onSetSoundReverb,
-                                        onSetBassBoost = onSetBassBoost,
-                                        onSetSpatialAudio = onSetSpatialAudio,
-                                        onSetSoundLofi = onSetSoundLofi,
-                                        onSetSound8d = onSetSound8d
-                                    )
-                                    GroupDivider()
+                                }
+                            }
+                            item {
+                                MixEqStudio(
+                                    library = library,
+                                    currentTrack = currentTrack,
+                                    mixState = mixState,
+                                    mixCandidates = mixCandidates,
+                                    onStartMix = onStartMix,
+                                    onCancelMix = onCancelMix,
+                                    onMixBlendChange = onMixBlendChange,
+                                    onSetTransitionMode = onSetTransitionMode,
+                                    onSetAutomixSecs = onSetAutomixSecs,
+                                    onSetEqPreset = onSetEqPreset,
+                                    onSetCustomBand = onSetCustomBand,
+                                    onSetBassBoost = onSetBassBoost,
+                                    onSetSpatialAudio = onSetSpatialAudio,
+                                    onSetSoundBypass = onSetSoundBypass,
+                                    onSetSoundStyle = onSetSoundStyle,
+                                    onSetSoundSpeed = onSetSoundSpeed,
+                                    onSetSoundFilter = onSetSoundFilter,
+                                    onSetSoundReverb = onSetSoundReverb,
+                                    onSetSoundLofi = onSetSoundLofi,
+                                    onSetSound8d = onSetSound8d
+                                )
+                            }
+                            item {
+                                GlassGroup {
                                     SettingsSwitchRow(Icons.AutoMirrored.Rounded.VolumeUp, "Normalisasi Volume", "Menjaga level lagu tanpa memangkas punch", library.normalizeVolume, onSetNormalize)
                                     GroupDivider()
                                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

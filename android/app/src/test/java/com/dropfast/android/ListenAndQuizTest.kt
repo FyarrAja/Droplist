@@ -1,8 +1,12 @@
 package com.dropfast.android
 
 import com.dropfast.android.data.DEFAULT_RELAY_URL
+import com.dropfast.android.data.LanguageBucket
 import com.dropfast.android.data.ListenRelayClient
 import com.dropfast.android.data.RoomTrack
+import com.dropfast.android.data.detectLanguageBucket
+import com.dropfast.android.data.smartOrderRadio
+import com.dropfast.android.data.smartShuffleUpcoming
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.ui.buildQuizRound
@@ -46,5 +50,34 @@ class ListenAndQuizTest {
         assertEquals("3:45", item.duration)
         assertEquals("900Hz", filterHzReadout(0f))
         assertEquals("20.0k", filterHzReadout(1f))
+    }
+
+    @Test
+    fun smartMixFiltersUnrelatedGenreAndLanguageDrift() {
+        val seed = TrackItem(title = "Best Friend", artist = "Rex Orange County", videoId = "bf")
+        assertEquals(LanguageBucket.ENGLISH_GLOBAL, detectLanguageBucket(seed.title, seed.artist))
+        assertEquals(LanguageBucket.INDONESIAN, detectLanguageBucket("Malam Ini Rindu Kamu", "Penyanyi"))
+        assertEquals(LanguageBucket.HANGUL, detectLanguageBucket("사랑해", "Artist"))
+
+        val raw = listOf(
+            TrackItem(title = "Loving Is Easy", artist = "Rex Orange County", videoId = "lie"),
+            TrackItem(title = "Always", artist = "Daniel Caesar", videoId = "alw"),
+            TrackItem(title = "Best Friend (DJ Remix)", artist = "DJ Viral", videoId = "rmx"),
+            TrackItem(title = "Jatuh Suka Untukmu", artist = "Tulus", videoId = "indo1"),
+            TrackItem(title = "Show Me How", artist = "Men I Trust", videoId = "smh"),
+            TrackItem(title = "Rungkad Koplo", artist = "Denny Caknan", videoId = "kop"),
+            TrackItem(title = "Corduroy Dreams", artist = "Rex Orange County", videoId = "cd")
+        )
+        val ordered = smartOrderRadio(seed, raw)
+        assertTrue(ordered.none { it.videoId == "rmx" })
+        assertTrue(ordered.none { it.videoId == "indo1" })
+        assertTrue(ordered.none { it.videoId == "kop" })
+        assertTrue(ordered.any { it.videoId == "alw" })
+        assertTrue(ordered.first().artist != "Rex Orange County")
+
+        val shuffled = smartShuffleUpcoming(seed, raw)
+        val idxIndo = shuffled.indexOfFirst { it.videoId == "indo1" }
+        val idxEng = shuffled.indexOfLast { it.videoId in setOf("lie", "alw", "smh", "cd") }
+        assertTrue(idxEng < idxIndo)
     }
 }

@@ -126,13 +126,16 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.isActive
+import com.dropfast.android.audio.MixUiState
 import com.dropfast.android.audio.PlaybackUiState
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.model.EQ_BAND_LABELS
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
+import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
+import com.dropfast.android.model.TransitionMode
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
@@ -156,6 +159,18 @@ class PlayerSheetActions(
     val onSetCustomBand: (Int, Float) -> Unit,
     val onSetBassBoost: (Boolean, Int) -> Unit,
     val onSetSpatialAudio: (Boolean) -> Unit,
+    val onSetSoundBypass: (Boolean) -> Unit = {},
+    val onSetSoundStyle: (SoundStyle) -> Unit = {},
+    val onSetSoundSpeed: (Float) -> Unit = {},
+    val onSetSoundFilter: (Float) -> Unit = {},
+    val onSetSoundReverb: (Float) -> Unit = {},
+    val onSetSoundLofi: (Boolean) -> Unit = {},
+    val onSetSound8d: (Boolean) -> Unit = {},
+    val onStartMix: (TrackItem) -> Unit = {},
+    val onCancelMix: () -> Unit = {},
+    val onMixBlendChange: (Float) -> Unit = {},
+    val onSetTransitionMode: (TransitionMode) -> Unit = {},
+    val onSetAutomixSecs: (Int) -> Unit = {},
     val onSetNormalize: (Boolean) -> Unit,
     val onSetSleepTimer: (Int?) -> Unit
 )
@@ -164,6 +179,7 @@ class PlayerSheetActions(
 fun PlayerSheet(
     playback: PlaybackUiState,
     library: PersistedLibrary,
+    mixState: MixUiState = MixUiState(),
     actions: PlayerSheetActions
 ) {
     val track = playback.currentTrack ?: return
@@ -237,6 +253,7 @@ fun PlayerSheet(
                 track = track,
                 playback = playback,
                 library = library,
+                mixState = mixState,
                 activeVibe = activeVibe,
                 isLiked = isLiked,
                 dspTag = dspTag,
@@ -249,6 +266,7 @@ fun PlayerSheet(
                 track = track,
                 playback = playback,
                 library = library,
+                mixState = mixState,
                 activeVibe = activeVibe,
                 isLiked = isLiked,
                 dspTag = dspTag,
@@ -267,6 +285,7 @@ private fun PlayerLandscapeBody(
     track: TrackItem,
     playback: PlaybackUiState,
     library: PersistedLibrary,
+    mixState: MixUiState,
     activeVibe: SongVibe,
     isLiked: Boolean,
     dspTag: String,
@@ -380,13 +399,10 @@ private fun PlayerLandscapeBody(
                     2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
                     else -> EqPanel(
                         library = library,
+                        playback = playback,
+                        mixState = mixState,
                         sleepMinutesLeft = playback.sleepMinutesLeft,
-                        onSetPreset = actions.onSetEqPreset,
-                        onSetBand = actions.onSetCustomBand,
-                        onSetBassBoost = actions.onSetBassBoost,
-                        onSetSpatialAudio = actions.onSetSpatialAudio,
-                        onSetNormalize = actions.onSetNormalize,
-                        onSetSleep = actions.onSetSleepTimer
+                        actions = actions
                     )
                 }
             }
@@ -399,6 +415,7 @@ private fun PlayerPortraitBody(
     track: TrackItem,
     playback: PlaybackUiState,
     library: PersistedLibrary,
+    mixState: MixUiState,
     activeVibe: SongVibe,
     isLiked: Boolean,
     dspTag: String,
@@ -489,13 +506,10 @@ private fun PlayerPortraitBody(
                 2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
                 else -> EqPanel(
                     library = library,
+                    playback = playback,
+                    mixState = mixState,
                     sleepMinutesLeft = playback.sleepMinutesLeft,
-                    onSetPreset = actions.onSetEqPreset,
-                    onSetBand = actions.onSetCustomBand,
-                    onSetBassBoost = actions.onSetBassBoost,
-                    onSetSpatialAudio = actions.onSetSpatialAudio,
-                    onSetNormalize = actions.onSetNormalize,
-                    onSetSleep = actions.onSetSleepTimer
+                    actions = actions
                 )
             }
         }
@@ -1032,157 +1046,70 @@ private fun QueuePanel(
 @Composable
 private fun EqPanel(
     library: PersistedLibrary,
+    playback: PlaybackUiState,
+    mixState: MixUiState,
     sleepMinutesLeft: Int?,
-    onSetPreset: (EqPreset) -> Unit,
-    onSetBand: (Int, Float) -> Unit,
-    onSetBassBoost: (Boolean, Int) -> Unit,
-    onSetSpatialAudio: (Boolean) -> Unit,
-    onSetNormalize: (Boolean) -> Unit,
-    onSetSleep: (Int?) -> Unit
+    actions: PlayerSheetActions
 ) {
-    val activeBands = library.resolvedBands7()
-    val bassOverlay = doubleArrayOf(2.6, 1.4, -0.8, 0.0, 0.0, 0.0, 0.0)
-    val bassScale = if (library.bassBoost) (library.bassStrength.coerceIn(0, 1000) / 650f).coerceIn(0f, 1.6f) else 0f
-    val effectiveBands = List(7) { i ->
-        (activeBands.getOrElse(i) { 0f } + (bassOverlay[i].toFloat() * bassScale)).coerceIn(-12f, 12f)
+    val mixCandidates = remember(playback.queue, library.liked, library.history) {
+        playback.queue.drop((playback.currentIndex + 1).coerceAtLeast(0)) + library.allLiked + library.history
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Live EQ Frequency Response Curve + 7 Vertical Graphic Faders
+        item {
+            MixEqStudio(
+                library = library,
+                currentTrack = playback.currentTrack,
+                mixState = mixState,
+                mixCandidates = mixCandidates,
+                onStartMix = actions.onStartMix,
+                onCancelMix = actions.onCancelMix,
+                onMixBlendChange = actions.onMixBlendChange,
+                onSetTransitionMode = actions.onSetTransitionMode,
+                onSetAutomixSecs = actions.onSetAutomixSecs,
+                onSetEqPreset = actions.onSetEqPreset,
+                onSetCustomBand = actions.onSetCustomBand,
+                onSetBassBoost = actions.onSetBassBoost,
+                onSetSpatialAudio = actions.onSetSpatialAudio,
+                onSetSoundBypass = actions.onSetSoundBypass,
+                onSetSoundStyle = actions.onSetSoundStyle,
+                onSetSoundSpeed = actions.onSetSoundSpeed,
+                onSetSoundFilter = actions.onSetSoundFilter,
+                onSetSoundReverb = actions.onSetSoundReverb,
+                onSetSoundLofi = actions.onSetSoundLofi,
+                onSetSound8d = actions.onSetSound8d
+            )
+        }
+
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0x18FFFFFF))
-                    .border(0.8.dp, Color(0x2AFFFFFF), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .softGlass(RoundedCornerShape(18.dp), tintColor = Color(0x52161720), sheenAlpha = 0.12f)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Graphic Equalizer", style = MaterialTheme.typography.titleMedium, color = DropfastColors.Text)
-                        Text("7-Band Biquad · Geser vertikal per frekuensi", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x24FFFFFF))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(library.eqPreset.label, style = MaterialTheme.typography.labelSmall, color = DropfastColors.Text)
-                    }
-                }
-
-                // Smooth response curve preview
-                EqCurvePreview(
-                    gains = effectiveBands,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x28000000))
-                )
-
-                // 7 vertical graphic faders side-by-side
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    EQ_BAND_LABELS.forEachIndexed { idx, label ->
-                        val bandDb = activeBands.getOrElse(idx) { 0f }
-                        VerticalEqFader(
-                            label = label,
-                            valueDb = bandDb,
-                            onChange = { onSetBand(idx, it) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Wrapped compact preset grid (never cuts off Warm!)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val allPresets = EqPreset.entries.toList()
-                val row1 = allPresets.take(4)
-                val row2 = allPresets.drop(4)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row1.forEach { preset ->
-                        PresetPill(preset.label, library.eqPreset == preset, Modifier.weight(1f)) { onSetPreset(preset) }
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row2.forEach { preset ->
-                        PresetPill(preset.label, library.eqPreset == preset, Modifier.weight(1f)) { onSetPreset(preset) }
-                    }
-                    repeat((4 - row2.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-
-        // DSP Toggles + Sleep Timer
-        item {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0x16FFFFFF))
-                    .border(0.8.dp, Color(0x24FFFFFF), RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text("Bass Boost", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
-                        Text("Sub-bass punch (+50Hz & 110Hz)", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
-                    }
-                    DropfastSwitch(checked = library.bassBoost, onCheckedChange = { onSetBassBoost(it, library.bassStrength) })
-                }
-                if (library.bassBoost) {
-                    DropfastSlider(
-                        value = library.bassStrength.toFloat(),
-                        onValueChange = { onSetBassBoost(true, it.toInt()) },
-                        valueRange = 0f..1000f
-                    )
-                }
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text("Spatial Audio", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
-                        Text("Aktif di Headphone/BT, bass <140Hz tetap mono", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
-                    }
-                    DropfastSwitch(checked = library.spatialAudio, onCheckedChange = onSetSpatialAudio)
-                }
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text("Normalisasi Volume", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
                         Text("Level konsisten tanpa clipping", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
                     }
-                    DropfastSwitch(checked = library.normalizeVolume, onCheckedChange = onSetNormalize)
+                    DropfastSwitch(checked = library.normalizeVolume, onCheckedChange = actions.onSetNormalize)
                 }
-            }
-        }
-
-        item {
-            Text(
-                text = if (sleepMinutesLeft != null) "Sleep Timer ($sleepMinutesLeft menit lagi)" else "Sleep Timer",
-                style = MaterialTheme.typography.labelMedium,
-                color = DropfastColors.Muted
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SLEEP_OPTIONS.forEach { (mins, label) ->
-                    val active = (mins == null && sleepMinutesLeft == null) || (mins != null && sleepMinutesLeft == mins)
-                    PresetPill(label, active, Modifier.weight(1f)) { onSetSleep(mins) }
+                Text(
+                    text = if (sleepMinutesLeft != null) "Sleep Timer ($sleepMinutesLeft menit lagi)" else "Sleep Timer",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = DropfastColors.Muted
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SLEEP_OPTIONS.forEach { (mins, label) ->
+                        val active = (mins == null && sleepMinutesLeft == null) || (mins != null && sleepMinutesLeft == mins)
+                        PresetPill(label, active, Modifier.weight(1f)) { actions.onSetSleepTimer(mins) }
+                    }
                 }
             }
         }

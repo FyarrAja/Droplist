@@ -12,12 +12,17 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.dropfast.android.data.DropfastStore
 import com.dropfast.android.data.InnerTubeClient
+import com.dropfast.android.data.smartShuffleUpcoming
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricsData
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.StreamInfo
 import com.dropfast.android.model.TrackItem
+import com.dropfast.android.model.TransitionMode
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +33,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+data class MixUiState(
+    val active: Boolean = false,
+    val preparing: Boolean = false,
+    val target: TrackItem? = null,
+    val blend: Float = 0f,
+    val error: String? = null
+)
 
 data class PlaybackUiState(
     val queue: List<TrackItem> = emptyList(),
@@ -57,6 +70,8 @@ class PlaybackController(
     private var lyricsJob: Job? = null
     private var radioJob: Job? = null
     private var sleepJob: Job? = null
+    private var mixJob: Job? = null
+    private var mixTargetStream: StreamInfo? = null
     private var lastStream: StreamInfo? = null
     private var triedFallbackForId: String = ""
     private var retriedCurrentId: String = ""
@@ -75,6 +90,9 @@ class PlaybackController(
         )
     )
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    private val _mixState = MutableStateFlow(MixUiState())
+    val mixState: StateFlow<MixUiState> = _mixState.asStateFlow()
 
     init {
         connectService()
@@ -179,11 +197,11 @@ class PlaybackController(
         // Immediately build a genre/vibe-matched shuffled radio queue like Spotify Autoplay.
         val allowRegional = api.isRegionalTrack(track)
         radioJob = scope.launch {
-            api.radio(track.videoId, allowRegional = allowRegional).onSuccess { more ->
+            api.radio(track, allowRegional = allowRegional).onSuccess { more ->
                 val latest = _state.value
                 if (latest.currentTrack?.videoId != track.videoId) return@onSuccess
                 val existingIds = latest.queue.map { it.videoId }.toSet()
-                val unique = more.filter { it.videoId !in existingIds }.take(25).shuffled()
+                val unique = more.filter { it.videoId !in existingIds }.take(22)
                 if (unique.isNotEmpty()) {
                     val nextQ = latest.queue + unique
                     unshuffledQueue = nextQ
@@ -208,7 +226,7 @@ class PlaybackController(
         }
         unshuffledQueue = songs
         val activeQueue = if (_state.value.shuffle) {
-            listOf(target) + songs.filterNot { it.videoId == target.videoId }.shuffled()
+            listOf(target) + smartShuffleUpcoming(target, songs.filterNot { it.videoId == target.videoId })
         } else songs
         val activeIdx = if (_state.value.shuffle) 0 else idx
 
@@ -386,10 +404,10 @@ class PlaybackController(
         if (radioJob?.isActive == true) return
         val allowRegional = api.isRegionalTrack(track)
         radioJob = scope.launch {
-            api.radio(track.videoId, allowRegional = allowRegional).onSuccess { more ->
+            api.radio(track, allowRegional = allowRegional).onSuccess { more ->
                 val latest = _state.value
                 val existingIds = latest.queue.map { it.videoId }.toSet()
-                val unique = more.filter { it.videoId !in existingIds }.take(20).shuffled()
+                val unique = more.filter { it.videoId !in existingIds }.take(20)
                 if (unique.isNotEmpty()) {
                     val nextQ = latest.queue + unique
                     _state.value = latest.copy(queue = nextQ)
@@ -472,7 +490,7 @@ class PlaybackController(
         val active = cur.currentTrack
         val newQueue = if (nextShuffle && active != null) {
             if (unshuffledQueue.isEmpty()) unshuffledQueue = cur.queue
-            listOf(active) + cur.queue.filterNot { it.videoId == active.videoId }.shuffled()
+            listOf(active) + smartShuffleUpcoming(active, cur.queue.filterNot { it.videoId == active.videoId })
         } else if (unshuffledQueue.isNotEmpty()) {
             unshuffledQueue
         } else cur.queue
@@ -529,6 +547,124 @@ class PlaybackController(
     fun setSoundFilter(filterOpen: Float) {
         store.setSoundFilter(filterOpen)
         DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setSoundBypass(bypass: Boolean) {
+        store.setSoundBypass(bypass)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setTransitionMode(mode: TransitionMode) {
+        store.setTransitionMode(mode)
+    }
+
+    fun setAutomixSecs(secs: Int) {
+        store.setAutomixSecs(secs)
+    }
+
+    private fun applyEqualPowerBlend(blend: Float, mode: TransitionMode) {
+        val b = blend.coerceIn(0f, 1f)
+        val normGain = if (store.state.value.normalizeVolume) (lastStream?.loudnessGain ?: 1f).coerceIn(0.78f, 1f) else 1f
+        val volA = cos(b * PI * 0.5).toFloat() * normGain
+        val volB = sin(b * PI * 0.5).toFloat()
+        val filterOpen = when (mode) {
+            TransitionMode.LOFI -> 1f - 0.72f * sin(b * PI).toFloat()
+            TransitionMode.CLUB -> 1f - 0.35f * sin(b * PI).toFloat()
+            else -> 1f
+        }
+        DropfastPlaybackService.instance?.setMixVolumes(volA, volB, filterOpen)
+    }
+
+    private fun completeMixToTarget(target: TrackItem, stream: StreamInfo) {
+        val svc = DropfastPlaybackService.instance
+        val resumePos = svc?.getDeckBPositionMs() ?: 0L
+        val cur = _state.value
+        val existingIdx = cur.queue.indexOfFirst { it.videoId == target.videoId }
+        val (nextQ, nextIdx) = if (existingIdx >= 0) {
+            cur.queue to existingIdx
+        } else {
+            val list = cur.queue.toMutableList()
+            val insertAt = (cur.currentIndex + 1).coerceIn(0, list.size)
+            list.add(insertAt, target)
+            list to insertAt
+        }
+        lastStream = stream
+        _state.value = cur.copy(
+            queue = nextQ,
+            currentIndex = nextIdx,
+            durationMs = stream.durationMs.takeIf { it > 0L } ?: target.parsedDurationMs(),
+            positionMs = resumePos,
+            error = null
+        )
+        playDirectUrl(target, stream.url, stream.loudnessGain, resumePos)
+        svc?.stopDeckB()
+        fetchLyrics(target)
+        store.pushHistory(target)
+        store.saveQueue(nextQ, nextIdx, resumePos)
+        mixTargetStream = null
+        _mixState.value = MixUiState()
+    }
+
+    fun startMix(target: TrackItem) {
+        if (!target.isSong) return
+        val curTrack = _state.value.currentTrack
+        if (curTrack == null || curTrack.videoId == target.videoId) {
+            playSingleWithRadio(target)
+            return
+        }
+        mixJob?.cancel()
+        val mode = store.state.value.transitionMode
+        val durSecs = store.state.value.automixSecs.coerceIn(2, 12)
+        _mixState.value = MixUiState(active = false, preparing = true, target = target, blend = 0f)
+        mixJob = scope.launch {
+            api.resolveStream(target.videoId).onSuccess { stream ->
+                mixTargetStream = stream
+                val svc = DropfastPlaybackService.instance
+                if (svc == null) {
+                    _mixState.value = MixUiState(error = "Service audio belum siap")
+                    return@onSuccess
+                }
+                svc.startDeckB(stream.url, initialVol = 0f)
+                _mixState.value = MixUiState(active = true, preparing = false, target = target, blend = 0f)
+                val totalMs = durSecs * 1000L
+                val stepMs = 60L
+                var elapsed = 0L
+                while (elapsed < totalMs) {
+                    delay(stepMs)
+                    elapsed += stepMs
+                    val b = (elapsed.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+                    applyEqualPowerBlend(b, mode)
+                    _mixState.value = _mixState.value.copy(blend = b)
+                }
+                completeMixToTarget(target, stream)
+            }.onFailure { err ->
+                _mixState.value = MixUiState(error = err.message ?: "Gagal memuat lagu B")
+            }
+        }
+    }
+
+    fun setMixBlend(blend: Float) {
+        val b = blend.coerceIn(0f, 1f)
+        val curMix = _mixState.value
+        val target = curMix.target ?: return
+        val stream = mixTargetStream
+        if (!curMix.active || stream == null) return
+        mixJob?.cancel()
+        applyEqualPowerBlend(b, store.state.value.transitionMode)
+        _mixState.value = curMix.copy(blend = b)
+        if (b >= 0.98f) {
+            completeMixToTarget(target, stream)
+        }
+    }
+
+    fun cancelMix() {
+        mixJob?.cancel()
+        mixTargetStream = null
+        val normGain = if (store.state.value.normalizeVolume) (lastStream?.loudnessGain ?: 1f).coerceIn(0.78f, 1f) else 1f
+        val svc = DropfastPlaybackService.instance
+        svc?.stopDeckB()
+        svc?.setMixVolumes(normGain, 0f, 1f)
+        _mixState.value = MixUiState()
     }
 
     fun setPlaying(shouldPlay: Boolean) {
@@ -666,6 +802,8 @@ class PlaybackController(
         lyricsJob?.cancel()
         radioJob?.cancel()
         sleepJob?.cancel()
+        mixJob?.cancel()
+        DropfastPlaybackService.instance?.stopDeckB()
         mediaController?.release()
         mediaController = null
     }

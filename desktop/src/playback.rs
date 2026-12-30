@@ -160,6 +160,7 @@ impl Playback {
     pub fn new(player: Player, yt: Arc<Client>, signals: Sender<Signal>, saved: &Saved) -> Self {
         player.set_even_volume(saved.normalize_volume);
         player.set_eq_preset(saved.eq_preset);
+        player.set_custom_bands(saved.custom_eq_gains);
         player.set_bass_boost(saved.bass_boost);
         player.set_spatial_audio(saved.spatial_audio);
         player.set_speed(saved.sound_speed);
@@ -434,7 +435,8 @@ impl Playback {
             unshuffled_at = Some(at);
             self.queue.swap(0, at);
             at = 0;
-            shuffle(&mut self.queue[1..]);
+            let seed = self.queue.first().cloned();
+            smart_shuffle_upcoming(seed.as_ref(), &mut self.queue[1..]);
         }
         self.radio_seed.clear();
         self.changed();
@@ -488,7 +490,12 @@ impl Playback {
         }
         let ran_out = std::mem::take(&mut self.awaiting_radio);
         self.withdraw_candidate();
-        for item in items {
+        let seed_item = self.queue.iter().find(|it| it.video_id == seed).cloned();
+        let ordered = match seed_item {
+            Some(ref s) => smart_order_radio(s, items),
+            None => items,
+        };
+        for item in ordered {
             if !self.queue.iter().any(|queued| queued.video_id == item.video_id) {
                 if !self.unshuffled.is_empty() {
                     self.unshuffled.push(item.clone());
@@ -607,7 +614,8 @@ impl Playback {
         self.queue.extend(fresh);
         if self.shuffle {
             let upcoming = self.current.map_or(0, |current| current + 1).min(self.queue.len());
-            shuffle(&mut self.queue[upcoming..]);
+            let seed = self.current.and_then(|idx| self.queue.get(idx)).cloned();
+            smart_shuffle_upcoming(seed.as_ref(), &mut self.queue[upcoming..]);
         }
         self.edited();
     }
@@ -634,7 +642,8 @@ impl Playback {
         if self.shuffle {
             self.unshuffled = self.queue.clone();
             let upcoming = self.current.map_or(0, |current| current + 1).min(self.queue.len());
-            shuffle(&mut self.queue[upcoming..]);
+            let seed = self.current.and_then(|idx| self.queue.get(idx)).cloned();
+            smart_shuffle_upcoming(seed.as_ref(), &mut self.queue[upcoming..]);
         } else {
             self.restore_order();
         }
@@ -804,6 +813,193 @@ fn shuffle(items: &mut [Item]) {
         state ^= state << 17;
         items.swap(index, (state % (index as u64 + 1)) as usize);
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LangBucket {
+    Global,
+    Indonesian,
+    Hangul,
+    Cjk,
+    Cyrillic,
+    Arabic,
+    Thai,
+    Devanagari,
+}
+
+const ID_WORDS: &[&str] = &[
+    "aku", "kamu", "kau", "kita", "kami", "cinta", "hati", "rindu", "yang", "dan", "tak", "tidak", "bukan",
+    "sudah", "udah", "belum", "lagi", "tapi", "sama", "dengan", "untuk", "ini", "itu", "pada", "masih", "hanya",
+    "saja", "aja", "bisa", "biar", "jadi", "mau", "ingin", "harus", "sampai", "selalu", "sendiri", "pernah",
+    "waktu", "cerita", "tanpa", "malam", "senja", "hujan", "pergi", "kembali", "salah", "jatuh", "suka", "sayang",
+    "luka", "tunggu", "menunggu", "terasa", "sepi", "kenangan", "rasa", "kasih", "bunga", "jiwa", "dunia", "lagu",
+    "bersama", "bersamamu", "menjadi", "tetap", "terlalu", "seperti", "karena", "kalau", "bila", "saat", "tiada",
+    "mengapa", "kenapa", "bagaimana", "tentang", "hilang", "pulang", "tenang", "resah", "lara", "duka", "bahagia",
+    "jauh", "dekat", "indah", "ruang", "langkah", "nanti", "gak", "nggak", "banget", "deh", "dong", "nih", "sih",
+    "ku", "mu", "nya", "di", "ke", "dari", "dirimu", "diriku", "sejenak", "terindah", "peluk", "mantan", "cemburu",
+    "semesta", "melangkah", "terima", "maaf", "pamit", "berhenti", "menanti", "bertahan",
+];
+
+const REGIONAL_MARKERS: &[&str] = &[
+    "koplo", "campursari", "dangdut", "jawa", "sholawat", "denny caknan", "happy asmara", "guyon waton",
+    "ndarboy", "ndx a.k.a", "niken salindry", "gilga sahid", "jedag jedug", "funkot", "sound horeg", "dj remix",
+    "dj tiktok", "dj viral", "rungkad", "satru", "cundamani", "nembe",
+];
+
+const VARIANT_WORDS: &[&str] = &[
+    "remix", "jedag", "slowed", "sped up", "speed up", "nightcore", "8d", "karaoke", "instrumental",
+    "mashup", "koplo", "dangdut", "funkot", "live", "cover", "lofi", "lo-fi",
+];
+
+fn detect_lang(title: &str, artist: &str) -> LangBucket {
+    let combined = format!("{title} {artist}");
+    for ch in combined.chars() {
+        let code = ch as u32;
+        if matches!(code, 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F) {
+            return LangBucket::Hangul;
+        }
+        if matches!(code, 0x3040..=0x30FF | 0x4E00..=0x9FFF) {
+            return LangBucket::Cjk;
+        }
+        if matches!(code, 0x0400..=0x04FF) {
+            return LangBucket::Cyrillic;
+        }
+        if matches!(code, 0x0600..=0x06FF) {
+            return LangBucket::Arabic;
+        }
+        if matches!(code, 0x0E00..=0x0E7F) {
+            return LangBucket::Thai;
+        }
+        if matches!(code, 0x0900..=0x097F) {
+            return LangBucket::Devanagari;
+        }
+    }
+    let lower = combined.to_ascii_lowercase();
+    if REGIONAL_MARKERS.iter().any(|k| lower.contains(k)) {
+        return LangBucket::Indonesian;
+    }
+    let mut hits = 0usize;
+    for w in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '\'').filter(|w| !w.is_empty()) {
+        if ID_WORDS.contains(&w) {
+            hits += 1;
+            if hits >= 2 || w.len() >= 5 {
+                return LangBucket::Indonesian;
+            }
+        }
+    }
+    LangBucket::Global
+}
+
+fn has_variant_mismatch(seed_title: &str, cand_title: &str) -> bool {
+    let s = seed_title.to_ascii_lowercase();
+    let c = cand_title.to_ascii_lowercase();
+    let has = |hay: &str, marker: &str| {
+        if marker.contains(' ') || marker.contains('-') {
+            hay.contains(marker)
+        } else {
+            hay.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|w| w == marker)
+        }
+    };
+    VARIANT_WORDS.iter().any(|m| has(&c, m) && !has(&s, m))
+}
+
+fn primary_artist_key(item: &Item) -> String {
+    item.subtitle
+        .to_ascii_lowercase()
+        .split([',', '&', '•'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+fn shared_artist(seed: &Item, cand: &Item) -> bool {
+    let stop = ["the", "and", "feat", "ft", "with", "music", "official", "topic", "song", "video", "single"];
+    let toks = |s: &str| -> Vec<String> {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() >= 3 && !stop.contains(w))
+            .map(str::to_owned)
+            .collect()
+    };
+    let a = toks(&seed.subtitle);
+    let b = toks(&cand.subtitle);
+    a.iter().any(|t| b.contains(t))
+}
+
+fn space_artists(mut items: Vec<Item>, seed_artist: &str) -> Vec<Item> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut prev = seed_artist.to_owned();
+    while !items.is_empty() {
+        let pick = items
+            .iter()
+            .position(|it| {
+                let k = primary_artist_key(it);
+                k.is_empty() || k != prev
+            })
+            .unwrap_or(0);
+        let item = items.remove(pick);
+        prev = primary_artist_key(&item);
+        out.push(item);
+    }
+    out
+}
+
+fn smart_order_radio(seed: &Item, candidates: Vec<Item>) -> Vec<Item> {
+    let seed_lang = detect_lang(&seed.title, &seed.subtitle);
+    let mut scored: Vec<(Item, i32, bool)> = candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(rank, item)| {
+            if item.video_id == seed.video_id || has_variant_mismatch(&seed.title, &item.title) {
+                return None;
+            }
+            let same_lang = detect_lang(&item.title, &item.subtitle) == seed_lang;
+            let same_artist = shared_artist(seed, &item);
+            if !same_lang && !same_artist && rank > 6 {
+                return None;
+            }
+            let rank_score = (28 - rank as i32 * 2).max(-16);
+            let score = rank_score + if same_artist { 16 } else { 0 } + if same_lang { 22 } else { -28 };
+            Some((item, score, same_lang))
+        })
+        .collect();
+    let strict_count = scored.iter().filter(|(_, _, s)| *s).count();
+    if strict_count > 0 {
+        scored.retain(|(_, _, s)| *s);
+    }
+    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut ordered: Vec<Item> = scored.into_iter().take(22).map(|(it, _, _)| it).collect();
+    for chunk in ordered.chunks_mut(5) {
+        if chunk.len() > 1 {
+            shuffle(chunk);
+        }
+    }
+    space_artists(ordered, &primary_artist_key(seed))
+}
+
+fn smart_shuffle_upcoming(current: Option<&Item>, slice: &mut [Item]) {
+    if slice.len() <= 1 {
+        return;
+    }
+    let Some(seed) = current else {
+        shuffle(slice);
+        return;
+    };
+    if seed.title.is_empty() && seed.subtitle.is_empty() {
+        shuffle(slice);
+        return;
+    }
+    let seed_lang = detect_lang(&seed.title, &seed.subtitle);
+    let (mut matching, mut others): (Vec<Item>, Vec<Item>) = slice
+        .iter()
+        .cloned()
+        .partition(|it| detect_lang(&it.title, &it.subtitle) == seed_lang && !has_variant_mismatch(&seed.title, &it.title));
+    shuffle(&mut matching);
+    shuffle(&mut others);
+    matching.extend(others);
+    let spaced = space_artists(matching, &primary_artist_key(seed));
+    slice.clone_from_slice(&spaced);
 }
 
 #[cfg(test)]
@@ -1377,6 +1573,38 @@ mod tests {
         restarted.toggle_shuffle();
         assert_eq!(order(restarted.queue()), "abcdef");
         assert_eq!(playing(&restarted), "b");
+    }
+
+    #[test]
+    fn smart_radio_and_shuffle_keep_genre_and_language_consistent() {
+        let mk = |id: &str, title: &str, artist: &str| Item {
+            video_id: id.to_owned(),
+            title: title.to_owned(),
+            subtitle: artist.to_owned(),
+            ..Item::default()
+        };
+        let seed = mk("bf", "Best Friend", "Rex Orange County");
+        assert_eq!(detect_lang(&seed.title, &seed.subtitle), LangBucket::Global);
+        assert_eq!(detect_lang("Malam Ini Rindu Kamu", "Penyanyi"), LangBucket::Indonesian);
+        let raw = vec![
+            mk("lie", "Loving Is Easy", "Rex Orange County"),
+            mk("alw", "Always", "Daniel Caesar"),
+            mk("rmx", "Best Friend (DJ Remix)", "DJ Viral"),
+            mk("indo", "Jatuh Suka Untukmu", "Tulus"),
+            mk("smh", "Show Me How", "Men I Trust"),
+            mk("kop", "Rungkad Koplo", "Denny Caknan"),
+        ];
+        let ordered = smart_order_radio(&seed, raw.clone());
+        assert!(ordered.iter().all(|it| it.video_id != "rmx" && it.video_id != "indo" && it.video_id != "kop"));
+        assert_ne!(ordered[0].subtitle, "Rex Orange County");
+        let mut upcoming = raw;
+        smart_shuffle_upcoming(Some(&seed), &mut upcoming);
+        let idx_indo = upcoming.iter().position(|it| it.video_id == "indo").unwrap();
+        let idx_eng_last = upcoming
+            .iter()
+            .rposition(|it| matches!(it.video_id.as_str(), "lie" | "alw" | "smh"))
+            .unwrap();
+        assert!(idx_eng_last < idx_indo);
     }
 
     #[test]

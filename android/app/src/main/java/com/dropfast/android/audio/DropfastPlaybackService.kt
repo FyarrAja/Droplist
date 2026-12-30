@@ -28,6 +28,8 @@ import com.dropfast.android.model.EqPreset
 
 class DropfastPlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
+    private var mixPlayer: ExoPlayer? = null
+    private var httpFactory: DefaultHttpDataSource.Factory? = null
     private var mediaSession: MediaSession? = null
     private val dsp = DropfastDspProcessor()
     private var audioManager: AudioManager? = null
@@ -88,6 +90,7 @@ class DropfastPlaybackService : MediaSessionService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(16_000)
+        this.httpFactory = httpFactory
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -153,10 +156,47 @@ class DropfastPlaybackService : MediaSessionService() {
             reverbWet = lib.soundReverb,
             filterOpen = lib.soundFilter,
             lofiEnabled = lib.soundLofi,
-            orbit8dEnabled = lib.sound8d
+            orbit8dEnabled = lib.sound8d,
+            bypass = lib.soundBypass
         )
-        val spd = lib.soundSpeed.coerceIn(0.75f, 1.25f)
+        val spd = if (lib.soundBypass) 1.0f else lib.soundSpeed.coerceIn(0.75f, 1.25f)
         player?.playbackParameters = PlaybackParameters(spd, spd)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun startDeckB(url: String, initialVol: Float) {
+        stopDeckB()
+        val factory = httpFactory ?: return
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val exoB = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+            .setAudioAttributes(audioAttrs, false)
+            .build()
+        exoB.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
+        exoB.volume = initialVol.coerceIn(0f, 1f)
+        exoB.prepare()
+        exoB.play()
+        mixPlayer = exoB
+    }
+
+    fun setMixVolumes(volA: Float, volB: Float, transitionFilterOpen: Float = 1f) {
+        player?.volume = volA.coerceIn(0f, 1f)
+        mixPlayer?.volume = volB.coerceIn(0f, 1f)
+        dsp.setTransitionFilter(transitionFilterOpen)
+    }
+
+    fun getDeckBPositionMs(): Long = mixPlayer?.currentPosition?.coerceAtLeast(0L) ?: 0L
+
+    fun stopDeckB() {
+        mixPlayer?.run {
+            stop()
+            release()
+        }
+        mixPlayer = null
+        dsp.setTransitionFilter(1f)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -170,6 +210,7 @@ class DropfastPlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         audioManager?.unregisterAudioDeviceCallback(deviceCallback)
+        stopDeckB()
         instance = null
         mediaSession?.run {
             player.release()

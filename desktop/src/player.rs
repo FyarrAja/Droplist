@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{
-    AtomicBool, AtomicU8, AtomicU32, AtomicU64,
+    AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
@@ -72,12 +72,13 @@ pub enum EqPreset {
     Warm,
     #[default]
     Auto,
+    Custom,
 }
 
 pub const EQ_LABELS: [&str; EQ_BANDS] = ["50", "110", "280", "1k", "3.2k", "7.5k", "12.5k"];
 
 impl EqPreset {
-    pub const ALL: [Self; 6] = [Self::Auto, Self::Flat, Self::HiFi, Self::Bass, Self::Vocal, Self::Warm];
+    pub const ALL: [Self; 7] = [Self::Auto, Self::Flat, Self::HiFi, Self::Bass, Self::Vocal, Self::Warm, Self::Custom];
 
     pub fn band_gains(self, bass_boost: bool) -> [f32; EQ_BANDS] {
         let mut gains = self.profile().0;
@@ -97,6 +98,7 @@ impl EqPreset {
             Self::Bass => "Bass",
             Self::Vocal => "Vocal",
             Self::Warm => "Warm",
+            Self::Custom => "Custom",
         }
     }
 
@@ -111,13 +113,14 @@ impl EqPreset {
             3 => Self::Vocal,
             4 => Self::Warm,
             5 => Self::Auto,
+            6 => Self::Custom,
             _ => Self::Flat,
         }
     }
 
     fn profile(self) -> ([f32; EQ_BANDS], f32) {
         match self {
-            Self::Flat => ([0.0; EQ_BANDS], 0.0),
+            Self::Flat | Self::Custom => ([0.0; EQ_BANDS], 0.0),
             Self::HiFi => ([3.2, 2.2, -1.8, 0.0, 1.0, 1.4, 2.4], -1.1),
             Self::Bass => ([5.2, 3.6, -2.0, -0.2, 0.8, 1.0, 1.8], -1.9),
             Self::Vocal => ([-0.6, 0.2, -1.8, 1.8, 2.6, 1.2, 1.6], -0.9),
@@ -224,6 +227,7 @@ impl SoundStyle {
 #[derive(Clone, Copy)]
 struct SoundFx {
     preset: EqPreset,
+    custom_gains: [f32; EQ_BANDS],
     bass_boost: bool,
     spatial: bool,
     bypass: bool,
@@ -454,6 +458,7 @@ impl BiquadState {
 
 struct AudioDsp {
     preset: EqPreset,
+    custom_gains: [f32; EQ_BANDS],
     bass_boost: bool,
     rate: u32,
     channels: u16,
@@ -486,6 +491,7 @@ impl Default for AudioDsp {
     fn default() -> Self {
         Self {
             preset: EqPreset::Flat,
+            custom_gains: [0.0; EQ_BANDS],
             bass_boost: false,
             rate: 0,
             channels: 0,
@@ -558,7 +564,7 @@ impl AudioDsp {
         self.auto_gains = EqPreset::Auto.profile().0;
     }
 
-    fn configure(&mut self, preset: EqPreset, bass_boost: bool, rate: u32, channels: u16, epoch: u64) {
+    fn configure(&mut self, preset: EqPreset, custom_gains: [f32; EQ_BANDS], bass_boost: bool, rate: u32, channels: u16, epoch: u64) {
         if self.rate != rate || self.channels != channels {
             self.sub_state = [BiquadState::default(); 2];
             self.side_state = BiquadState::default();
@@ -571,15 +577,23 @@ impl AudioDsp {
         } else if self.epoch != epoch {
             self.reset_auto();
             self.epoch = epoch;
-            if preset != EqPreset::Auto && self.preset == preset && self.bass_boost == bass_boost {
+            if preset != EqPreset::Auto
+                && self.preset == preset
+                && self.bass_boost == bass_boost
+                && (preset != EqPreset::Custom || self.custom_gains == custom_gains)
+            {
                 return;
             }
-        } else if self.preset == preset && self.bass_boost == bass_boost {
+        } else if self.preset == preset
+            && self.bass_boost == bass_boost
+            && (preset != EqPreset::Custom || self.custom_gains == custom_gains)
+        {
             return;
         }
         self.preset = preset;
+        self.custom_gains = custom_gains;
         self.bass_boost = bass_boost;
-        let (gains, _) = preset.profile();
+        let gains = if preset == EqPreset::Custom { custom_gains } else { preset.profile().0 };
         self.set_bands(gains, bass_boost);
     }
 
@@ -644,13 +658,13 @@ impl AudioDsp {
         self.set_bands(self.auto_gains, bass_boost);
     }
 
-    fn process(&mut self, samples: &mut [f32], rate: u32, channels: u16, epoch: u64, preset: EqPreset, bass_boost: bool, spatial: bool) {
+    fn process(&mut self, samples: &mut [f32], rate: u32, channels: u16, epoch: u64, preset: EqPreset, custom_gains: [f32; EQ_BANDS], bass_boost: bool, spatial: bool) {
         let ch = channels as usize;
         let eq_on = preset != EqPreset::Flat || bass_boost;
         if ch == 0 || ch > 2 || (!eq_on && !spatial) {
             return;
         }
-        self.configure(preset, bass_boost, rate, channels, epoch);
+        self.configure(preset, custom_gains, bass_boost, rate, channels, epoch);
         if preset == EqPreset::Auto {
             self.adapt_auto(samples, ch, bass_boost);
         }
@@ -707,7 +721,7 @@ impl AudioDsp {
                 rev.clear();
             }
         }
-        self.process(samples, rate, channels, epoch, fx.preset, fx.bass_boost, fx.spatial);
+        self.process(samples, rate, channels, epoch, fx.preset, fx.custom_gains, fx.bass_boost, fx.spatial);
         let sr = rate.max(8000) as f64;
         let filter_open = (fx.filter_pct.min(100) as f64) / 100.0;
         let filter_active = fx.filter_pct < 99;
@@ -829,6 +843,7 @@ struct Shared {
     failed: AtomicBool,
     even_volume: AtomicBool,
     eq_preset: AtomicU8,
+    custom_eq_mdb: [AtomicI32; EQ_BANDS],
     bass_boost: AtomicBool,
     spatial_audio: AtomicBool,
     sound_bypass: AtomicBool,
@@ -2029,6 +2044,7 @@ impl PcmSource {
             self.samples = chunk.samples;
             let fx = SoundFx {
                 preset: EqPreset::from_u8(self.shared.eq_preset.load(Relaxed)),
+                custom_gains: std::array::from_fn(|i| self.shared.custom_eq_mdb[i].load(Relaxed) as f32 / 1000.0),
                 bass_boost: self.shared.bass_boost.load(Relaxed),
                 spatial: self.shared.spatial_audio.load(Relaxed),
                 bypass: self.shared.sound_bypass.load(Relaxed),
@@ -2878,6 +2894,18 @@ impl Player {
 
     pub fn set_eq_preset(&self, preset: EqPreset) {
         self.shared.eq_preset.store(preset.as_u8(), Relaxed);
+    }
+
+    pub fn set_custom_band(&self, index: usize, db: f32) {
+        if let Some(slot) = self.shared.custom_eq_mdb.get(index) {
+            slot.store((db.clamp(-9.0, 9.0) * 1000.0).round() as i32, Relaxed);
+        }
+    }
+
+    pub fn set_custom_bands(&self, gains: [f32; EQ_BANDS]) {
+        for (i, db) in gains.into_iter().enumerate() {
+            self.set_custom_band(i, db);
+        }
     }
 
     pub fn set_bass_boost(&self, enabled: bool) {
@@ -4422,7 +4450,7 @@ mod tests {
             let mut samples: Vec<f32> = (0..4800)
                 .map(|i| 0.5 * (std::f32::consts::TAU * freq * i as f32 / 48_000.0).sin())
                 .collect();
-            dsp.process(&mut samples, 48_000, 1, 1, preset, bass_boost, false);
+            dsp.process(&mut samples, 48_000, 1, 1, preset, [0.0; EQ_BANDS], bass_boost, false);
             assert!(samples.iter().all(|s| soft_limit(*s).abs() <= 1.0));
             let tail = &samples[2400..];
             (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt()
@@ -4438,7 +4466,7 @@ mod tests {
         );
 
         let mut stereo = vec![0.6, 0.2];
-        AudioDsp::default().process(&mut stereo, 48_000, 2, 1, EqPreset::Flat, false, true);
+        AudioDsp::default().process(&mut stereo, 48_000, 2, 1, EqPreset::Flat, [0.0; EQ_BANDS], false, true);
         assert!((stereo[0] - stereo[1]).abs() > 0.4, "spatial must widen stereo difference");
         let rumble = measure_rms(10.0, EqPreset::Bass, true);
         let kick = measure_rms(55.0, EqPreset::Bass, true);
@@ -4455,13 +4483,13 @@ mod tests {
             let mut thin: Vec<f32> = (0..4800)
                 .map(|i| 0.35 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin())
                 .collect();
-            thin_dsp.process(&mut thin, 48_000, 1, 1, EqPreset::Auto, false, false);
+            thin_dsp.process(&mut thin, 48_000, 1, 1, EqPreset::Auto, [0.0; EQ_BANDS], false, false);
             assert!(thin.iter().all(|s| soft_limit(*s).abs() <= 1.0));
 
             let mut boomy: Vec<f32> = (0..4800)
                 .map(|i| 0.35 * (std::f32::consts::TAU * 60.0 * i as f32 / 48_000.0).sin())
                 .collect();
-            boomy_dsp.process(&mut boomy, 48_000, 1, 2, EqPreset::Auto, false, false);
+            boomy_dsp.process(&mut boomy, 48_000, 1, 2, EqPreset::Auto, [0.0; EQ_BANDS], false, false);
             assert!(boomy.iter().all(|s| soft_limit(*s).abs() <= 1.0));
         }
         assert!(
@@ -4472,8 +4500,18 @@ mod tests {
         );
         // Switching song epoch must reset learned spectral state.
         let mut silence = vec![0.0; 256];
-        boomy_dsp.process(&mut silence, 48_000, 1, 3, EqPreset::Auto, false, false);
+        boomy_dsp.process(&mut silence, 48_000, 1, 3, EqPreset::Auto, [0.0; EQ_BANDS], false, false);
         assert_eq!(boomy_dsp.low_ms, 0.0);
+        let mut custom_buf: Vec<f32> = (0..4800)
+            .map(|i| 0.25 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin())
+            .collect();
+        let mut flat_buf = custom_buf.clone();
+        let mut custom_gains = [0.0; EQ_BANDS];
+        custom_gains[3] = 8.0;
+        AudioDsp::default().process(&mut custom_buf, 48_000, 1, 4, EqPreset::Custom, custom_gains, false, false);
+        AudioDsp::default().process(&mut flat_buf, 48_000, 1, 5, EqPreset::Flat, [0.0; EQ_BANDS], false, false);
+        let rms = |buf: &[f32]| (buf.iter().skip(1200).map(|s| s * s).sum::<f32>() / (buf.len() - 1200) as f32).sqrt();
+        assert!(rms(&custom_buf) > rms(&flat_buf) * 1.3);
     }
 
     #[test]
@@ -4506,6 +4544,7 @@ mod tests {
             1,
             SoundFx {
                 preset: EqPreset::Bass,
+                custom_gains: [0.0; EQ_BANDS],
                 bass_boost: true,
                 spatial: true,
                 bypass: true,
@@ -4535,6 +4574,7 @@ mod tests {
             1,
             SoundFx {
                 preset: EqPreset::Flat,
+                custom_gains: [0.0; EQ_BANDS],
                 bass_boost: false,
                 spatial: false,
                 bypass: false,
@@ -4553,6 +4593,7 @@ mod tests {
             2,
             SoundFx {
                 preset: EqPreset::Flat,
+                custom_gains: [0.0; EQ_BANDS],
                 bass_boost: false,
                 spatial: false,
                 bypass: false,
@@ -4583,6 +4624,7 @@ mod tests {
             1,
             SoundFx {
                 preset: EqPreset::Warm,
+                custom_gains: [0.0; EQ_BANDS],
                 bass_boost: false,
                 spatial: false,
                 bypass: false,
@@ -4604,6 +4646,7 @@ mod tests {
             2,
             SoundFx {
                 preset: EqPreset::Vocal,
+                custom_gains: [0.0; EQ_BANDS],
                 bass_boost: false,
                 spatial: true,
                 bypass: false,

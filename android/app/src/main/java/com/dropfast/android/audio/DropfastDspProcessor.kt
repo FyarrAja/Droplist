@@ -153,6 +153,12 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     private var desiredOrbit8d: Boolean = false
 
     @Volatile
+    private var desiredBypass: Boolean = false
+
+    @Volatile
+    private var desiredTransitionFilter: Float = 1f
+
+    @Volatile
     private var dirty: Boolean = true
 
     private class Comb(size: Int) {
@@ -242,7 +248,8 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         reverbWet: Float = 0f,
         filterOpen: Float = 1f,
         lofiEnabled: Boolean = false,
-        orbit8dEnabled: Boolean = false
+        orbit8dEnabled: Boolean = false,
+        bypass: Boolean = false
     ) {
         desiredBandsDb = FloatArray(7) { i -> bandsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
         desiredPreampDb = preampDb.coerceIn(-6f, 6f)
@@ -255,6 +262,12 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         desiredFilterOpen = filterOpen.coerceIn(0f, 1f)
         desiredLofi = lofiEnabled
         desiredOrbit8d = orbit8dEnabled
+        desiredBypass = bypass
+        dirty = true
+    }
+
+    fun setTransitionFilter(open: Float) {
+        desiredTransitionFilter = open.coerceIn(0f, 1f)
         dirty = true
     }
 
@@ -337,7 +350,8 @@ class DropfastDspProcessor : BaseAudioProcessor() {
 
         subsonic = Biquad.highPass(sr, if (speaker) SPEAKER_HPF_HZ else HEADPHONE_HPF_HZ, q = 0.68)
         sideHp = Biquad.highPass(sr, SPATIAL_MONO_HZ)
-        var cutoffHz = 900.0 * (20_000.0 / 900.0).pow(desiredFilterOpen.toDouble())
+        val effOpen = minOf(desiredFilterOpen, desiredTransitionFilter)
+        var cutoffHz = 900.0 * (20_000.0 / 900.0).pow(effOpen.toDouble())
         if (desiredLofi) cutoffHz = minOf(cutoffHz, 3200.0)
         lofiLp = Biquad.lowPass(sr, cutoffHz.coerceAtMost(sr * 0.44), q = 0.72)
         analyzeLow = Biquad.lowPass(sr, 180.0)
@@ -353,6 +367,12 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
+        if (desiredBypass) {
+            val out = replaceOutputBuffer(remaining)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
         if (dirty) rebuildFilters()
 
         val ch = inputAudioFormat.channelCount.coerceAtLeast(1)
@@ -366,7 +386,7 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         val spatial = desiredSpatial && ch == 2 && !isSpeakerOutput
         val adaptive = desiredAutoAdaptive
         val reverbWet = desiredReverb.toDouble()
-        val applyLp = desiredLofi || desiredFilterOpen < 0.99f
+        val applyLp = desiredLofi || desiredFilterOpen < 0.99f || desiredTransitionFilter < 0.99f
         val orbit = desiredOrbit8d && ch == 2
         val orbitStep = 2.0 * PI * 0.11 / sr
         val out = replaceOutputBuffer(remaining)

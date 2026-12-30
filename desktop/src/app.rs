@@ -147,6 +147,45 @@ fn default_one() -> f32 {
     1.0
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransitionMode {
+    #[default]
+    Smooth,
+    Club,
+    LoFi,
+    Quick,
+}
+
+impl TransitionMode {
+    pub const ALL: [Self; 4] = [Self::Smooth, Self::Club, Self::LoFi, Self::Quick];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smooth => "Smooth",
+            Self::Club => "Club",
+            Self::LoFi => "Lo-fi",
+            Self::Quick => "Quick",
+        }
+    }
+
+    pub fn default_secs(self) -> u8 {
+        match self {
+            Self::Smooth => 6,
+            Self::Club => 4,
+            Self::LoFi => 5,
+            Self::Quick => 2,
+        }
+    }
+}
+
+pub struct ActiveMix {
+    pub target: Item,
+    pub started_at: Instant,
+    pub total_ms: u64,
+    pub mode: TransitionMode,
+    pub swapped: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -186,6 +225,8 @@ pub struct Saved {
     pub overlay_next_up: bool,
     pub normalize_volume: bool,
     pub eq_preset: EqPreset,
+    #[serde(default)]
+    pub custom_eq_gains: [f32; 7],
     pub bass_boost: bool,
     pub spatial_audio: bool,
     pub sound_style: SoundStyle,
@@ -196,6 +237,8 @@ pub struct Saved {
     pub sound_lofi: bool,
     pub sound_8d: bool,
     pub crossfade_secs: u8,
+    #[serde(default)]
+    pub transition_mode: TransitionMode,
     pub lyric_style: LyricStyle,
     pub accent_theme: AccentTheme,
     pub quiz_best_score: u32,
@@ -321,6 +364,7 @@ impl Default for Saved {
             overlay_next_up: true,
             normalize_volume: true,
             eq_preset: EqPreset::Auto,
+            custom_eq_gains: [0.0; 7],
             bass_boost: false,
             spatial_audio: true,
             sound_style: SoundStyle::Original,
@@ -329,7 +373,8 @@ impl Default for Saved {
             sound_filter: 1.0,
             sound_lofi: false,
             sound_8d: false,
-            crossfade_secs: 0,
+            crossfade_secs: 6,
+            transition_mode: TransitionMode::Smooth,
             lyric_style: LyricStyle::Stacked,
             accent_theme: AccentTheme::Pearl,
             quiz_best_score: 0,
@@ -513,6 +558,12 @@ pub enum Action {
     OverlayNextUp(bool),
     EvenVolume(bool),
     EqPreset(EqPreset),
+    SetCustomEqBand(usize, f32),
+    ResetCustomEq,
+    SetMixMode(TransitionMode),
+    MixSelectTarget(Option<Item>),
+    MixStart(Item),
+    MixCancel,
     BassBoost(bool),
     SpatialAudio(bool),
     SetSoundStyle(SoundStyle),
@@ -717,6 +768,8 @@ pub struct App {
     pub listen: ListenSession,
     last_listen_poll: Instant,
     faded_track: Option<String>,
+    pub mix_target: Option<Item>,
+    pub mix_active: Option<ActiveMix>,
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
@@ -915,6 +968,8 @@ impl App {
             listen: ListenSession::new(relay_url, listen_name),
             last_listen_poll: Instant::now(),
             faded_track: None,
+            mix_target: None,
+            mix_active: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
@@ -2446,6 +2501,45 @@ impl App {
             Action::SetCrossfadeSecs(secs) => {
                 self.saved.crossfade_secs = secs.min(12);
             }
+            Action::SetCustomEqBand(idx, db) => {
+                if let Some(slot) = self.saved.custom_eq_gains.get_mut(idx) {
+                    *slot = db.clamp(-9.0, 9.0);
+                    self.saved.eq_preset = EqPreset::Custom;
+                    playback.player.set_custom_band(idx, *slot);
+                    playback.player.set_eq_preset(EqPreset::Custom);
+                }
+            }
+            Action::ResetCustomEq => {
+                self.saved.custom_eq_gains = [0.0; 7];
+                self.saved.eq_preset = EqPreset::Flat;
+                playback.player.set_custom_bands([0.0; 7]);
+                playback.player.set_eq_preset(EqPreset::Flat);
+            }
+            Action::SetMixMode(mode) => {
+                self.saved.transition_mode = mode;
+                self.saved.crossfade_secs = mode.default_secs();
+            }
+            Action::MixSelectTarget(item) => {
+                self.mix_target = item;
+            }
+            Action::MixStart(target) => {
+                let dur_secs = self.saved.crossfade_secs.clamp(2, 12) as u64;
+                let total_ms = dur_secs * 1000;
+                self.mix_target = Some(target.clone());
+                self.mix_active = Some(ActiveMix {
+                    target,
+                    started_at: Instant::now(),
+                    total_ms,
+                    mode: self.saved.transition_mode,
+                    swapped: false,
+                });
+                playback.player.fade_out(Duration::from_millis((total_ms / 2).max(600)));
+            }
+            Action::MixCancel => {
+                self.mix_active = None;
+                playback.player.restore_level();
+                playback.player.set_filter(self.saved.sound_filter);
+            }
             Action::SetLyricStyle(style) => self.saved.lyric_style = style,
             Action::ToggleFullscreenLyrics(open) => {
                 self.lyrics_fullscreen = open && self.now_playing().is_some();
@@ -3752,7 +3846,33 @@ impl eframe::App for App {
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
         }
-        if self.saved.crossfade_secs > 0 && self.playing() {
+        if let Some(mut active) = self.mix_active.take() {
+            let elapsed = active.started_at.elapsed().as_millis() as u64;
+            let half = (active.total_ms / 2).max(400);
+            let frac = (elapsed as f32 / active.total_ms.max(1) as f32).clamp(0.0, 1.0);
+            let sweep = match active.mode {
+                TransitionMode::LoFi => (1.0 - 0.72 * (frac * std::f32::consts::PI).sin()).min(self.saved.sound_filter),
+                TransitionMode::Club => (1.0 - 0.35 * (frac * std::f32::consts::PI).sin()).min(self.saved.sound_filter),
+                _ => self.saved.sound_filter,
+            };
+            playback.player.set_filter(sweep);
+            if elapsed >= half && !active.swapped {
+                active.swapped = true;
+                let existing = self.saved.queue.iter().position(|it| it.video_id == active.target.video_id);
+                if let Some(idx) = existing {
+                    playback.jump(idx);
+                } else {
+                    let _ = playback.play(vec![active.target.clone()], 0);
+                }
+                playback.player.restore_level();
+            }
+            if elapsed < active.total_ms {
+                self.mix_active = Some(active);
+                ctx.request_repaint_after(Duration::from_millis(50));
+            } else {
+                playback.player.set_filter(self.saved.sound_filter);
+            }
+        } else if self.saved.crossfade_secs > 0 && self.playing() {
             let dur = self.player.duration_ms();
             let pos = self.player.position_ms();
             let fade_ms = self.saved.crossfade_secs as u64 * 1000;
@@ -4128,6 +4248,8 @@ impl App {
             listen: ListenSession::new(DEFAULT_RELAY_URL.to_owned(), "Test".to_owned()),
             last_listen_poll: Instant::now(),
             faded_track: None,
+            mix_target: None,
+            mix_active: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: Vec::new(),

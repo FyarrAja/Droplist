@@ -485,19 +485,20 @@ class InnerTubeClient(private val store: DropfastStore) {
         }
     }
 
-    suspend fun radio(videoId: String, allowRegional: Boolean = false): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
+    suspend fun radio(seed: TrackItem, allowRegional: Boolean = false): Result<List<TrackItem>> = withContext(Dispatchers.IO) {
         runCatching {
             val resp = musicPost(
                 "next",
                 buildJsonObject {
-                    put("videoId", videoId)
-                    put("playlistId", "RDAMVM$videoId")
+                    put("videoId", seed.videoId)
+                    put("playlistId", "RDAMVM${seed.videoId}")
                     put("isAudioOnly", true)
                 }
             )
-            parseSections(resp).flatMap { it.items }
+            val raw = parseSections(resp).flatMap { it.items }
                 .filter { it.isSong && !isLikelyAiSong(it) && (allowRegional || !isRegionalHomeSkip(it)) }
                 .distinctBy { it.videoId }
+            smartOrderRadio(seed, raw, maxCount = 22)
         }
     }
 

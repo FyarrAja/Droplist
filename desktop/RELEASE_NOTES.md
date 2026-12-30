@@ -1,5 +1,5 @@
-- Listen Together now truly syncs audio playback in real time: the host acts as the single source of truth for track changes, play/pause, seeks, queue-first starts, and vote-skips
-- Added host controls inside Listen Together (Pause/Play all, Play now, Skip) and a live sync status pill for listeners
-- Replaced static Sound style buttons with an interactive DJ Sound Mixer console featuring rotary draggable knobs (Speed, continuous 2-pole Filter 900 Hz - 20 kHz, Reverb, Crossfade) and tactile FX pads (Bass boost, Lo-Fi tape, Spatial wide, 8D orbit, Even volume, Block AI)
-- Added compact starting-point macros that twist every knob and FX pad freely, plus a compact DJ Mixer inside the bottom player bar popover
-- Android now runs Listen Together sync polling across every tab and shares the same rotary DJ Sound Mixer and variable low-pass filter
+- Unified Mix & EQ Studio inspired by Auvalys: replaced rotary knobs with touch- and mouse-friendly horizontal sliders and added a Mix 2 Songs (Deck A to Deck B) transition deck with Smooth, Club, Lo-fi, and Quick modes
+- Interactive 7-band Graphic Equalizer with a live draggable Bezier curve (-9 dB to +9 dB), Custom preset support, and instant Reset
+- Smart Genre & Language Radio and Weighted Shuffle: filters out unwanted remix/karaoke/regional drift and groups matching language/vibe tracks ahead of unrelated songs (preventing abrupt jumps like Best Friend to mismatched tracks)
+- Android v1.1.5 adds a real lazy dual-player equal-power crossfade engine (Deck A to Deck B) and unifies the Mix & EQ Studio inside both the Now Playing EQ tab and Profile Audio settings
+- Android v1.1.4 fixes squeezed Refresh/Leave buttons (42dp circular targets on their own row) and removes the manual Relay button so connections stay locked to HTTPS

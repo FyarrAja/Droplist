@@ -7,6 +7,7 @@ import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
+import com.dropfast.android.model.TransitionMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -200,6 +201,18 @@ class DropfastStore(context: Context) {
 
     fun setSound8d(enabled: Boolean) {
         commit(_state.value.copy(sound8d = enabled))
+    }
+
+    fun setSoundBypass(bypass: Boolean) {
+        commit(_state.value.copy(soundBypass = bypass))
+    }
+
+    fun setTransitionMode(mode: TransitionMode) {
+        commit(_state.value.copy(transitionMode = mode, automixSecs = mode.defaultSecs))
+    }
+
+    fun setAutomixSecs(secs: Int) {
+        commit(_state.value.copy(automixSecs = secs.coerceIn(2, 12)))
     }
 
     fun recordQuizPoints(earned: Int, totalScore: Int) {

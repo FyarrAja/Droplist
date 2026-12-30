@@ -955,6 +955,7 @@ fun DropfastRoot(
             exit = slideOutVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(200))
         ) {
             val fullState by playback.state.collectAsState()
+            val curMix by playback.mixState.collectAsState()
             val playerActions = remember(playback) {
                 PlayerSheetActions(
                     onDismiss = { showPlayer = false },
@@ -974,6 +975,18 @@ fun DropfastRoot(
                     onSetCustomBand = { i, db -> playback.setCustomBand(i, db) },
                     onSetBassBoost = { e, s -> playback.setBassBoost(e, s) },
                     onSetSpatialAudio = { playback.setSpatialAudio(it) },
+                    onSetSoundBypass = { playback.setSoundBypass(it) },
+                    onSetSoundStyle = { playback.setSoundStyle(it) },
+                    onSetSoundSpeed = { playback.setSoundSpeed(it) },
+                    onSetSoundFilter = { playback.setSoundFilter(it) },
+                    onSetSoundReverb = { playback.setSoundReverb(it) },
+                    onSetSoundLofi = { playback.setSoundLofi(it) },
+                    onSetSound8d = { playback.setSound8d(it) },
+                    onStartMix = { playback.startMix(it) },
+                    onCancelMix = { playback.cancelMix() },
+                    onMixBlendChange = { playback.setMixBlend(it) },
+                    onSetTransitionMode = { playback.setTransitionMode(it) },
+                    onSetAutomixSecs = { playback.setAutomixSecs(it) },
                     onSetNormalize = { playback.setNormalizeVolume(it) },
                     onSetSleepTimer = { playback.setSleepTimer(it) }
                 )
@@ -981,6 +994,7 @@ fun DropfastRoot(
             PlayerSheet(
                 playback = fullState,
                 library = library,
+                mixState = curMix,
                 actions = playerActions
             )
         }
@@ -991,10 +1005,18 @@ fun DropfastRoot(
             enter = fadeIn(tween(200)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.94f),
             exit = fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.95f)
         ) {
+            val pbMix by playback.mixState.collectAsState()
+            val pbQ by playback.state.collectAsState()
+            val profileCandidates = remember(pbQ.queue, pbQ.currentIndex, library.liked, library.history) {
+                pbQ.queue.drop((pbQ.currentIndex + 1).coerceAtLeast(0)) + library.allLiked + library.history
+            }
             ProfileSettingsSheet(
                 library = library,
                 sleepMinutesLeft = sleepMinutesLeft,
                 hazeState = backdropHaze,
+                currentTrack = currentTrack,
+                mixState = pbMix,
+                mixCandidates = profileCandidates,
                 onDismiss = { showProfile = false },
                 onOpenLogin = {
                     showProfile = false
@@ -1009,8 +1031,15 @@ fun DropfastRoot(
                     showWallpaper = true
                 },
                 onSetEqPreset = { playback.setEqPreset(it) },
+                onSetCustomBand = { i, db -> playback.setCustomBand(i, db) },
                 onSetBassBoost = { e, s -> playback.setBassBoost(e, s) },
                 onSetSpatialAudio = { playback.setSpatialAudio(it) },
+                onSetSoundBypass = { playback.setSoundBypass(it) },
+                onStartMix = { playback.startMix(it) },
+                onCancelMix = { playback.cancelMix() },
+                onMixBlendChange = { playback.setMixBlend(it) },
+                onSetTransitionMode = { playback.setTransitionMode(it) },
+                onSetAutomixSecs = { playback.setAutomixSecs(it) },
                 onSetSoundStyle = { playback.setSoundStyle(it) },
                 onSetSoundSpeed = { playback.setSoundSpeed(it) },
                 onSetSoundFilter = { playback.setSoundFilter(it) },

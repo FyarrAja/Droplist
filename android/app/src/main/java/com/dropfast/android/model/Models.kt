@@ -146,6 +146,14 @@ enum class SoundStyle(
 }
 
 @Serializable
+enum class TransitionMode(val label: String, val defaultSecs: Int) {
+    SMOOTH("Halus", 6),
+    CLUB("Klub", 4),
+    LOFI("Lo-Fi", 5),
+    QUICK("Cepat", 2)
+}
+
+@Serializable
 data class PersistedLibrary(
     val liked: List<TrackItem> = emptyList(),
     val history: List<TrackItem> = emptyList(),
@@ -170,6 +178,9 @@ data class PersistedLibrary(
     val soundFilter: Float = 1.0f,
     val soundLofi: Boolean = false,
     val sound8d: Boolean = false,
+    val soundBypass: Boolean = false,
+    val transitionMode: TransitionMode = TransitionMode.SMOOTH,
+    val automixSecs: Int = 6,
     val normalizeVolume: Boolean = true,
     val preferHighQuality: Boolean = true,
     val autoRadio: Boolean = true,

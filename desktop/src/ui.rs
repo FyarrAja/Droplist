@@ -4443,45 +4443,95 @@ fn dj_pad(ui: &mut Ui, rect: Rect, id: Id, text: &str, active: bool, accent: Col
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+fn compact_mix_slider(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    title: &str,
+    readout: &str,
+    value: f32,
+    min: f32,
+    max: f32,
+    default_val: f32,
+    accent: Color32,
+) -> Option<f32> {
+    let mid = rect.center().y;
+    label(ui, pos2(rect.left() + 8.0, mid), Align2::LEFT_CENTER, title, medium(12.0), TEXT, 130.0);
+    label(ui, pos2(rect.right() - 8.0, mid), Align2::RIGHT_CENTER, readout, bold(11.5), accent, 64.0);
+    let track = Rect::from_min_max(pos2(rect.left() + 136.0, mid - 10.0), pos2(rect.right() - 78.0, mid + 10.0));
+    let resp = ui.interact(track, id, Sense::click_and_drag());
+    point_at(&resp);
+    let norm = ((value - min) / (max - min).max(0.0001)).clamp(0.0, 1.0);
+    let line = Rect::from_center_size(track.center(), vec2(track.width(), 5.0));
+    ui.painter().rect_filled(line, 2.5, veil(0.16));
+    ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * norm, 5.0)), 2.5, accent);
+    let thumb_x = line.left() + line.width() * norm;
+    ui.painter().circle_filled(pos2(thumb_x, mid), 6.5, TEXT);
+    ui.painter().circle_filled(pos2(thumb_x, mid), 2.8, accent);
+    if resp.double_clicked() {
+        return Some(default_val);
+    }
+    if (resp.dragged() || resp.clicked())
+        && let Some(ptr) = resp.interact_pointer_pos()
+    {
+        let frac = ((ptr.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        return Some(min + frac * (max - min));
+    }
+    None
+}
+
 fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let is_auto = app.saved.eq_preset == EqPreset::Auto;
     let accent = accent_color(app, ui.ctx());
-    let curve_h = 132.0;
-    let deck_h = 128.0;
+    let cur_item = app.now_playing();
+    let cur_vid = cur_item.map(|it| it.video_id.as_str()).unwrap_or("");
+    let mut candidates: Vec<Item> = Vec::new();
+    let next_start = app.saved.current.map_or(0, |i| i + 1);
+    for it in app.saved.queue.iter().skip(next_start).chain(app.saved.liked.iter()).chain(app.saved.recent.iter()) {
+        if it.is_song() && it.video_id != cur_vid && !candidates.iter().any(|c| c.video_id == it.video_id) {
+            candidates.push(it.clone());
+            if candidates.len() >= 6 {
+                break;
+            }
+        }
+    }
+    let selected_b = app
+        .mix_target
+        .clone()
+        .filter(|it| it.video_id != cur_vid)
+        .or_else(|| candidates.first().cloned());
+
+    let mix_card_h = 166.0;
+    let curve_h = 152.0;
+    let sliders_h = 4.0 * 36.0;
     let pads_h = 84.0;
     let macros_h = 86.0;
-    let total_h = 2.0 * CARD_PAD + 40.0 + 8.0 + deck_h + 10.0 + pads_h + 10.0 + macros_h + 10.0 + SETTING_ROW + 4.0 + curve_h + 12.0;
-    let card = section(ui, "DJ Sound Mixer", total_h, |ui| {
+    let total_h = 2.0 * CARD_PAD + 36.0 + 8.0 + mix_card_h + 10.0 + SETTING_ROW + 4.0 + curve_h + 10.0 + sliders_h + 8.0 + pads_h + 10.0 + macros_h + 12.0;
+    let card = section(ui, "Mix & EQ Studio", total_h, |ui| {
         let width = ui.available_width();
         let size = vec2(width, SETTING_ROW);
 
-        let (top_row, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        let (top_row, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
         label(
             ui,
-            pos2(top_row.left() + 14.0, top_row.center().y),
+            pos2(top_row.left() + 12.0, top_row.center().y),
             Align2::LEFT_CENTER,
             if app.sound_bypass {
-                "Bypass active: dry original audio"
+                "A/B bypass active: dry original audio"
             } else {
-                "Drag knobs up/down, scroll, double-click to reset"
+                "Mix tracks A to B, drag EQ dots, slide FX freely"
             },
             medium(12.0),
             if app.sound_bypass { accent } else { MUTED },
-            width - 178.0,
+            width - 172.0,
         );
-        let ab_w = 144.0;
-        let ab_rect = Rect::from_min_size(pos2(top_row.right() - ab_w - 10.0, top_row.center().y - 15.0), vec2(ab_w, 30.0));
+        let ab_rect = Rect::from_min_size(pos2(top_row.right() - 142.0, top_row.center().y - 14.0), vec2(132.0, 28.0));
         let ab_resp = ui.interact(ab_rect, Id::new("sound-ab-bypass"), Sense::click());
-        let ab_hover = hover_of(ui, &ab_resp);
         ui.painter().rect(
             ab_rect,
-            15.0,
-            if app.sound_bypass {
-                accent
-            } else {
-                veil(0.06 + 0.06 * ab_hover)
-            },
-            Stroke::new(1.0_f32, if app.sound_bypass { accent } else { veil(0.16) }),
+            14.0,
+            if app.sound_bypass { accent } else { veil(0.08 + 0.06 * hover_of(ui, &ab_resp)) },
+            Stroke::new(1.0_f32, if app.sound_bypass { accent } else { veil(0.18) }),
             StrokeKind::Inside,
         );
         ui.painter().text(
@@ -4496,83 +4546,109 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         }
 
         ui.add_space(8.0);
-        let (deck_slot, _) = ui.allocate_exact_size(vec2(width, deck_h), Sense::hover());
-        let deck_rect = deck_slot.shrink2(vec2(10.0, 0.0));
-        ui.painter().rect(
-            deck_rect,
-            16.0,
-            glass(255, 255, 255, 10),
-            Stroke::new(1.0_f32, veil(0.14)),
-            StrokeKind::Inside,
-        );
-        let kw = deck_rect.width() / 4.0;
-        let dial_d = 58.0;
-        let k_speed = Rect::from_min_size(pos2(deck_rect.left(), deck_rect.top() + 8.0), vec2(kw, deck_h - 14.0));
-        if let Some(v) = dj_knob(
-            ui,
-            k_speed,
-            Id::new("dj-knob-speed"),
-            "SPEED",
-            &format!("{:.2}x", app.saved.sound_speed),
-            app.saved.sound_speed,
-            0.75,
-            1.25,
-            1.0,
-            accent,
-            dial_d,
-        ) {
-            out.push(Action::SetSoundSpeed(v));
+        let (mslot, _) = ui.allocate_exact_size(vec2(width, mix_card_h), Sense::hover());
+        let mrect = mslot.shrink2(vec2(10.0, 0.0));
+        ui.painter().rect(mrect, 16.0, glass(255, 255, 255, 10), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+        let half_w = (mrect.width() - 32.0) * 0.5;
+        let deck_a = Rect::from_min_size(pos2(mrect.left() + 12.0, mrect.top() + 12.0), vec2(half_w, 46.0));
+        let deck_b = Rect::from_min_size(pos2(deck_a.right() + 8.0, mrect.top() + 12.0), vec2(half_w, 46.0));
+        ui.painter().rect(deck_a, 10.0, glass(255, 255, 255, 10), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+        label(ui, pos2(deck_a.left() + 10.0, deck_a.top() + 13.0), Align2::LEFT_CENTER, "DECK A (NOW)", bold(9.0), accent, half_w - 20.0);
+        label(ui, pos2(deck_a.left() + 10.0, deck_a.top() + 31.0), Align2::LEFT_CENTER, cur_item.map_or("No track playing", |it| it.title.as_str()), medium(12.0), TEXT, half_w - 20.0);
+
+        ui.painter().rect(deck_b, 10.0, accent.gamma_multiply(0.12), Stroke::new(1.0_f32, accent.gamma_multiply(0.35)), StrokeKind::Inside);
+        label(ui, pos2(deck_b.left() + 10.0, deck_b.top() + 13.0), Align2::LEFT_CENTER, "DECK B (NEXT MIX)", bold(9.0), accent, half_w - 20.0);
+        label(ui, pos2(deck_b.left() + 10.0, deck_b.top() + 31.0), Align2::LEFT_CENTER, selected_b.as_ref().map_or("Play a song or like tracks", |it| it.title.as_str()), medium(12.0), TEXT, half_w - 20.0);
+
+        let cy = deck_a.bottom() + 8.0;
+        let pick_count = candidates.len().min(4);
+        if pick_count > 0 {
+            let cw = ((mrect.width() - 24.0 - 6.0 * (pick_count - 1) as f32) / pick_count as f32).max(60.0);
+            for (i, cand) in candidates.iter().take(pick_count).enumerate() {
+                let cr = Rect::from_min_size(pos2(mrect.left() + 12.0 + i as f32 * (cw + 6.0), cy), vec2(cw, 24.0));
+                let resp = ui.interact(cr, Id::new(("mix-pick", &cand.video_id)), Sense::click());
+                let active = selected_b.as_ref().is_some_and(|s| s.video_id == cand.video_id);
+                ui.painter().rect(cr, 12.0, if active { accent.gamma_multiply(0.28) } else { veil(0.08) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.14) }), StrokeKind::Inside);
+                label(ui, cr.center(), Align2::CENTER_CENTER, &cand.title, sans(10.5), if active { TEXT } else { MUTED }, cw - 12.0);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    out.push(Action::MixSelectTarget(Some(cand.clone())));
+                }
+            }
         }
-        let k_filter = Rect::from_min_size(pos2(deck_rect.left() + kw, deck_rect.top() + 8.0), vec2(kw, deck_h - 14.0));
-        if let Some(v) = dj_knob(
-            ui,
-            k_filter,
-            Id::new("dj-knob-filter"),
-            "FILTER",
-            &filter_readout(app.saved.sound_filter),
-            app.saved.sound_filter,
-            0.0,
-            1.0,
-            1.0,
-            accent,
-            dial_d,
-        ) {
-            out.push(Action::SetSoundFilter(v));
+
+        let my = cy + 32.0;
+        let mw = (mrect.width() - 24.0 - 18.0) / 4.0;
+        for (i, mode) in crate::app::TransitionMode::ALL.into_iter().enumerate() {
+            let mr = Rect::from_min_size(pos2(mrect.left() + 12.0 + i as f32 * (mw + 6.0), my), vec2(mw, 26.0));
+            let resp = ui.interact(mr, Id::new(("mix-mode", mode.label())), Sense::click());
+            let active = app.saved.transition_mode == mode;
+            ui.painter().rect(mr, 13.0, if active { accent } else { veil(0.08) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.14) }), StrokeKind::Inside);
+            ui.painter().text(mr.center(), Align2::CENTER_CENTER, mode.label(), if active { bold(11.0) } else { medium(11.0) }, if active { ON_ACCENT } else { TEXT });
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                out.push(Action::SetMixMode(mode));
+            }
         }
-        let k_reverb = Rect::from_min_size(pos2(deck_rect.left() + kw * 2.0, deck_rect.top() + 8.0), vec2(kw, deck_h - 14.0));
-        if let Some(v) = dj_knob(
-            ui,
-            k_reverb,
-            Id::new("dj-knob-reverb"),
-            "REVERB",
-            &format!("{:.0}%", app.saved.sound_reverb * 100.0),
-            app.saved.sound_reverb,
-            0.0,
-            1.0,
-            0.0,
-            accent,
-            dial_d,
-        ) {
-            out.push(Action::SetSoundReverb(v));
+
+        let btn_r = Rect::from_min_size(pos2(mrect.left() + 12.0, my + 34.0), vec2(mrect.width() - 24.0, 32.0));
+        let is_mixing = app.mix_active.is_some();
+        let progress = app
+            .mix_active
+            .as_ref()
+            .map_or(0.0, |a| (a.started_at.elapsed().as_millis() as f32 / a.total_ms.max(1) as f32).clamp(0.0, 1.0));
+        let btn_resp = ui.interact(btn_r, Id::new("mix-start-btn"), Sense::click());
+        let btn_fill = if is_mixing { rgb(0xE06B6B) } else { accent };
+        ui.painter().rect_filled(btn_r, 16.0, if is_mixing { veil(0.14) } else { btn_fill });
+        if is_mixing && progress > 0.0 {
+            ui.painter().rect_filled(Rect::from_min_size(btn_r.min, vec2(btn_r.width() * progress, btn_r.height())), 16.0, btn_fill);
         }
-        let k_xfade = Rect::from_min_size(pos2(deck_rect.left() + kw * 3.0, deck_rect.top() + 8.0), vec2(kw, deck_h - 14.0));
-        if let Some(v) = dj_knob(
-            ui,
-            k_xfade,
-            Id::new("dj-knob-xfade"),
-            "XFADE",
-            &format!("{}s", app.saved.crossfade_secs),
-            app.saved.crossfade_secs as f32,
-            0.0,
-            12.0,
-            0.0,
-            accent,
-            dial_d,
-        ) {
-            out.push(Action::SetCrossfadeSecs(v.round() as u8));
+        let btn_txt = if is_mixing {
+            format!("Cancel mix ({:.0}%)", progress * 100.0)
+        } else {
+            format!("Mix A to B ({}s · {})", app.saved.crossfade_secs, app.saved.transition_mode.label())
+        };
+        ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, btn_txt, bold(12.0), if is_mixing { TEXT } else { ON_ACCENT });
+        if btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if is_mixing {
+                out.push(Action::MixCancel);
+            } else if let Some(b) = selected_b {
+                out.push(Action::MixStart(b));
+            }
         }
 
         ui.add_space(10.0);
+        eq_preset_row(ui, size, app.saved.eq_preset, out);
+        ui.add_space(4.0);
+        eq_curve_row(
+            ui,
+            vec2(width, curve_h),
+            app.saved.eq_preset,
+            app.saved.custom_eq_gains,
+            !is_auto && app.saved.bass_boost,
+            out,
+        );
+
+        ui.add_space(10.0);
+        let slider_w = width - 20.0;
+        let sl_rows: [(&str, String, f32, f32, f32, f32); 4] = [
+            ("Speed & pitch", format!("{:.2}x", app.saved.sound_speed), app.saved.sound_speed, 0.75, 1.25, 1.0),
+            ("Filter low-pass", filter_readout(app.saved.sound_filter), app.saved.sound_filter, 0.0, 1.0, 1.0),
+            ("Reverb hall", format!("{:.0}%", app.saved.sound_reverb * 100.0), app.saved.sound_reverb, 0.0, 1.0, 0.0),
+            ("Transition length", format!("{}s", app.saved.crossfade_secs), app.saved.crossfade_secs as f32, 0.0, 12.0, 6.0),
+        ];
+        for (idx, (lbl, readout, val, mn, mx, def)) in sl_rows.into_iter().enumerate() {
+            let (sr, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+            let r = Rect::from_min_size(pos2(sr.left() + 10.0, sr.top()), vec2(slider_w, 36.0));
+            if let Some(next) = compact_mix_slider(ui, r, Id::new(("mix-sl", lbl)), lbl, &readout, val, mn, mx, def, accent) {
+                match idx {
+                    0 => out.push(Action::SetSoundSpeed(next)),
+                    1 => out.push(Action::SetSoundFilter(next)),
+                    2 => out.push(Action::SetSoundReverb(next)),
+                    _ => out.push(Action::SetCrossfadeSecs(next.round() as u8)),
+                }
+            }
+        }
+
+        ui.add_space(8.0);
         let pad_gap = 8.0_f32;
         let pad_w = (width - 20.0 - pad_gap * 2.0) / 3.0;
         let pad_h = 38.0_f32;
@@ -4601,7 +4677,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
         ui.add_space(10.0);
         let (ml, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
-        label(ui, pos2(ml.left() + 12.0, ml.center().y), Align2::LEFT_CENTER, "STARTING MACROS (SETS KNOBS & PADS)", bold(10.0), FAINT, width - 24.0);
+        label(ui, pos2(ml.left() + 12.0, ml.center().y), Align2::LEFT_CENTER, "QUICK MACROS (SET SLIDERS & PADS)", bold(10.0), FAINT, width - 24.0);
         ui.add_space(4.0);
         let cols = 5usize;
         let gap = 6.0_f32;
@@ -4638,47 +4714,40 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 ui.add_space(gap);
             }
         }
-
-        ui.add_space(10.0);
-        eq_preset_row(ui, size, app.saved.eq_preset, out);
-        ui.add_space(4.0);
-        eq_curve_row(
-            ui,
-            vec2(width, curve_h),
-            app.saved.eq_preset,
-            !is_auto && app.saved.bass_boost,
-        );
     });
-    let text = "Live DJ mixer: 2-pole low-pass sweep (900 Hz - 20 kHz), varispeed pitch/tempo, Schroeder reverb, 8D orbit, and 7-band EQ.";
+    let text = "Drag any dot on the 7-band EQ curve (-9 to +9 dB), double-click sliders to reset, and blend songs seamlessly with Mix A to B.";
     let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
     label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
 }
 
-fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, bass_boost: bool) {
+fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7], bass_boost: bool, out: &mut Vec<Action>) {
     let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
     let panel = slot.shrink2(vec2(12.0, 2.0));
     ui.painter().rect(
         panel,
         14.0,
         glass(255, 255, 255, 10),
-        Stroke::new(1.0, veil(0.11)),
+        Stroke::new(1.0_f32, veil(0.11)),
         StrokeKind::Inside,
     );
     ui.painter().hline(
         (panel.left() + 14.0)..=(panel.right() - 14.0),
         panel.top() + 1.0,
-        Stroke::new(1.0, veil(0.10)),
+        Stroke::new(1.0_f32, veil(0.10)),
     );
-    let gains = preset.band_gains(bass_boost);
-    let peak = gains.iter().fold(0.0_f32, |m, &g| m.max(g.abs()));
-    let (target_max, tick_db) = if peak > 5.2 {
-        (8.2_f32, 6.0_f32)
-    } else if peak > 3.6 {
-        (5.6_f32, 4.0_f32)
+    let gains = if preset == EqPreset::Custom {
+        let mut g = custom_gains;
+        if bass_boost {
+            g[0] += 2.6;
+            g[1] += 1.4;
+            g[2] -= 0.8;
+        }
+        g
     } else {
-        (4.0_f32, 3.0_f32)
+        preset.band_gains(bass_boost)
     };
-    let max_db = ui.ctx().animate_value_with_time(Id::new("eq-max-db"), target_max, 0.24).max(1.0);
+    let max_db = 9.0_f32;
+    let tick_db = 6.0_f32;
     let left_pad = 44.0;
     let right_pad = 24.0;
     let x_start = panel.left() + left_pad;
@@ -4806,10 +4875,22 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, bass_boost: bool) {
         .add(Shape::line(spline.clone(), Stroke::new(5.5, ACCENT.gamma_multiply(0.16))));
     ui.painter().add(Shape::line(spline, Stroke::new(2.2, ACCENT)));
 
-    for (pt, shown) in knots.into_iter().zip(shown_gains) {
-        ui.painter().circle_filled(pt, 6.0, ACCENT.gamma_multiply(0.18));
-        ui.painter().circle_filled(pt, 3.8, ACCENT);
-        ui.painter().circle_filled(pt, 1.6, ON_ACCENT);
+    for (idx, (pt, shown)) in knots.into_iter().zip(shown_gains).enumerate() {
+        let hit = Rect::from_center_size(pos2(pt.x, mid_y), vec2(32.0, (bottom - top).max(40.0) + 16.0));
+        let resp = ui.interact(hit, Id::new(("eq-drag-band", idx)), Sense::click_and_drag());
+        point_at(&resp);
+        if resp.double_clicked() {
+            out.push(Action::SetCustomEqBand(idx, 0.0));
+        } else if (resp.dragged() || resp.clicked())
+            && let Some(ptr) = resp.interact_pointer_pos()
+        {
+            let norm = ((mid_y - ptr.y) / half_h.max(1.0)).clamp(-1.0, 1.0);
+            out.push(Action::SetCustomEqBand(idx, norm * 9.0));
+        }
+        let active = resp.hovered() || resp.dragged();
+        ui.painter().circle_filled(pt, if active { 8.0 } else { 6.0 }, ACCENT.gamma_multiply(0.24));
+        ui.painter().circle_filled(pt, if active { 4.8 } else { 3.8 }, ACCENT);
+        ui.painter().circle_filled(pt, 1.8, ON_ACCENT);
         let db_text = if shown.abs() < 0.05 {
             "0".to_owned()
         } else if shown > 0.0 {
@@ -4842,7 +4923,7 @@ fn eq_preset_row(ui: &mut Ui, size: Vec2, chosen: EqPreset, out: &mut Vec<Action
         glyph(17.0),
         MUTED,
     );
-    let each = 50.0;
+    let each = 46.0;
     let gap = 4.0;
     let total = EqPreset::ALL.len() as f32 * each + (EqPreset::ALL.len() - 1) as f32 * gap;
     let name_width = (rect.right() - total - 62.0 - rect.left()).max(80.0);
@@ -4890,7 +4971,7 @@ fn eq_popover(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let accent = accent_color(app, ui.ctx());
     let w = ui.available_width();
     let (hdr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-    label(ui, hdr.left_center(), Align2::LEFT_CENTER, "DJ Sound Mixer", bold(12.0), TEXT, w - 104.0);
+    label(ui, hdr.left_center(), Align2::LEFT_CENTER, "Mix & EQ", bold(12.0), TEXT, w - 104.0);
     let ab = Rect::from_min_size(pos2(hdr.right() - 88.0, hdr.center().y - 11.0), vec2(88.0, 22.0));
     let abr = ui.interact(ab, Id::new("pop-ab"), Sense::click());
     ui.painter().rect(
@@ -4911,54 +4992,20 @@ fn eq_popover(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         out.push(Action::ToggleSoundBypass);
     }
     ui.add_space(6.0);
-    let (deck, _) = ui.allocate_exact_size(vec2(w, 102.0), Sense::hover());
-    ui.painter().rect(deck, 14.0, glass(255, 255, 255, 10), Stroke::new(1.0_f32, veil(0.12)), StrokeKind::Inside);
-    let kw = deck.width() / 3.0;
-    let ks = vec2(kw, deck.height());
-    if let Some(v) = dj_knob(
-        ui,
-        Rect::from_min_size(deck.min, ks),
-        Id::new("pop-knob-speed"),
-        "SPEED",
-        &format!("{:.2}x", app.saved.sound_speed),
-        app.saved.sound_speed,
-        0.75,
-        1.25,
-        1.0,
-        accent,
-        44.0,
-    ) {
-        out.push(Action::SetSoundSpeed(v));
-    }
-    if let Some(v) = dj_knob(
-        ui,
-        Rect::from_min_size(pos2(deck.left() + kw, deck.top()), ks),
-        Id::new("pop-knob-filter"),
-        "FILTER",
-        &filter_readout(app.saved.sound_filter),
-        app.saved.sound_filter,
-        0.0,
-        1.0,
-        1.0,
-        accent,
-        44.0,
-    ) {
-        out.push(Action::SetSoundFilter(v));
-    }
-    if let Some(v) = dj_knob(
-        ui,
-        Rect::from_min_size(pos2(deck.left() + kw * 2.0, deck.top()), ks),
-        Id::new("pop-knob-reverb"),
-        "REVERB",
-        &format!("{:.0}%", app.saved.sound_reverb * 100.0),
-        app.saved.sound_reverb,
-        0.0,
-        1.0,
-        0.0,
-        accent,
-        44.0,
-    ) {
-        out.push(Action::SetSoundReverb(v));
+    let pop_sliders: [(&str, String, f32, f32, f32, f32); 3] = [
+        ("Speed", format!("{:.2}x", app.saved.sound_speed), app.saved.sound_speed, 0.75, 1.25, 1.0),
+        ("Filter", filter_readout(app.saved.sound_filter), app.saved.sound_filter, 0.0, 1.0, 1.0),
+        ("Reverb", format!("{:.0}%", app.saved.sound_reverb * 100.0), app.saved.sound_reverb, 0.0, 1.0, 0.0),
+    ];
+    for (idx, (lbl, readout, val, mn, mx, def)) in pop_sliders.into_iter().enumerate() {
+        let (sr, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+        if let Some(next) = compact_mix_slider(ui, sr, Id::new(("pop-sl", lbl)), lbl, &readout, val, mn, mx, def, accent) {
+            match idx {
+                0 => out.push(Action::SetSoundSpeed(next)),
+                1 => out.push(Action::SetSoundFilter(next)),
+                _ => out.push(Action::SetSoundReverb(next)),
+            }
+        }
     }
     ui.add_space(8.0);
     let pg = 6.0_f32;
