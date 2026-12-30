@@ -34,18 +34,16 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
@@ -168,8 +166,7 @@ fun TogetherScreen(
     val clipboard = LocalClipboardManager.current
 
     var displayName by rememberSaveable { mutableStateOf(session.displayName) }
-    var serverUrl by rememberSaveable { mutableStateOf(session.serverUrl) }
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    val serverUrl = DEFAULT_RELAY_URL
     var roomNameDraft by rememberSaveable { mutableStateOf("Malam di Teras") }
     var joinCodeDraft by rememberSaveable { mutableStateOf("") }
     var chatDraft by remember { mutableStateOf("") }
@@ -323,35 +320,17 @@ fun TogetherScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0x20FFFFFF))
-                                .border(0.7.dp, Color(0x36FFFFFF), CircleShape)
-                                .clickable { showAdvanced = !showAdvanced }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Rounded.Tune, null, tint = DropfastColors.Muted, modifier = Modifier.size(14.dp))
-                            Text("Relay", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Text)
-                            Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = DropfastColors.Faint, modifier = Modifier.size(14.dp))
-                        }
                     }
-                    if (showAdvanced) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            GlassInput(
-                                value = serverUrl,
-                                onValueChange = { serverUrl = it },
-                                placeholder = DEFAULT_RELAY_URL,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                "Default memakai relay Cloudflare HTTPS (aman & lintas kota).",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DropfastColors.Faint
-                            )
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Lock, null, tint = DropfastColors.LiveGreen, modifier = Modifier.size(13.dp))
+                        Text(
+                            "Otomatis memakai koneksi HTTPS terenkripsi",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DropfastColors.Faint
+                        )
                     }
                 }
             }
@@ -457,75 +436,106 @@ fun TogetherScreen(
             }
         } else {
             item {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.softGlass(CircleShape, tintColor = Color(0x6616161E)).padding(horizontal = 11.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(DropfastColors.LiveGreen))
-                        Text("${activeRoom.members.size} listening", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .softGlass(CircleShape, tintColor = Color(0x6616161E))
-                            .clickable {
-                                clipboard.setText(AnnotatedString(activeRoom.code))
-                                copiedFlag = true
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.softGlass(CircleShape, tintColor = Color(0x6616161E)).padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(DropfastColors.LiveGreen))
+                                Text("${activeRoom.members.size} listening", style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
                             }
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(if (copiedFlag) "Disalin!" else activeRoom.code, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
-                        Icon(Icons.Rounded.ContentCopy, null, tint = DropfastColors.Muted, modifier = Modifier.size(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .softGlass(CircleShape, tintColor = Color(0x6616161E))
+                                    .clickable {
+                                        clipboard.setText(AnnotatedString(activeRoom.code))
+                                        copiedFlag = true
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(if (copiedFlag) "Disalin!" else activeRoom.code, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Icon(Icons.Rounded.ContentCopy, null, tint = DropfastColors.Muted, modifier = Modifier.size(13.dp))
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .softGlass(CircleShape, tintColor = Color(0x701A1B24), sheenAlpha = 0.16f)
+                                    .border(0.9.dp, Color(0x38FFFFFF), CircleShape)
+                                    .clickable {
+                                        scope.launch { ListenRelayClient.fetchState(serverUrl, activeRoom.code).onSuccess { onRoomSynced(it) } }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Refresh, "Sync", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x30F07B7B))
+                                    .border(0.9.dp, Color(0x70F07B7B), CircleShape)
+                                    .clickable {
+                                        val mid = memberId
+                                        val mtok = memberToken
+                                        val code = activeRoom.code
+                                        onSessionChange(ListenSessionState(serverUrl = serverUrl, displayName = displayName, status = "Keluar dari room."))
+                                        if (mid != null && mtok != null) {
+                                            scope.launch {
+                                                ListenRelayClient.postAction(serverUrl, code, "leave", buildJsonObject {
+                                                    put("memberId", mid)
+                                                    put("memberToken", mtok)
+                                                })
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Logout, "Keluar", tint = Color(0xFFFF8F8F), modifier = Modifier.size(20.dp))
+                            }
+                        }
                     }
                     Row(
-                        modifier = Modifier.softGlass(CircleShape, tintColor = Color(0x6616161E)).padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        val sColor = if (session.syncStatus.contains("Synced") || session.syncStatus.contains("Host")) DropfastColors.LiveGreen else DropfastColors.WarnAmber
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(sColor))
-                        Text(session.syncStatus, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .softGlass(CircleShape, tintColor = Color(0x6616161E))
-                            .clickable {
-                                scope.launch { ListenRelayClient.fetchState(serverUrl, activeRoom.code).onSuccess { onRoomSynced(it) } }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Refresh, "Sync", tint = Color.White, modifier = Modifier.size(16.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .softGlass(CircleShape, tintColor = Color(0x6616161E))
-                            .clickable {
-                                val mid = memberId
-                                val mtok = memberToken
-                                val code = activeRoom.code
-                                onSessionChange(ListenSessionState(serverUrl = serverUrl, displayName = displayName, status = "Keluar dari room."))
-                                if (mid != null && mtok != null) {
-                                    scope.launch {
-                                        ListenRelayClient.postAction(serverUrl, code, "leave", buildJsonObject {
-                                            put("memberId", mid)
-                                            put("memberToken", mtok)
-                                        })
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, "Keluar", tint = Color(0xFFF07B7B), modifier = Modifier.size(16.dp))
+                        Row(
+                            modifier = Modifier.softGlass(CircleShape, tintColor = Color(0x5E16161E)).padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val sColor = if (session.syncStatus.contains("Synced") || session.syncStatus.contains("Host")) DropfastColors.LiveGreen else DropfastColors.WarnAmber
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(sColor))
+                            Text(session.syncStatus, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Lock, null, tint = DropfastColors.LiveGreen, modifier = Modifier.size(12.dp))
+                            Text("HTTPS aman", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

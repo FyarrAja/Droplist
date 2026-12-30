@@ -92,10 +92,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Sinkronisasi musik real-time di Dengar Bareng: host menjadi sumber utama (ganti lagu, play/pause, seek, vote-skip otomatis jalan di semua anggota)",
-    "DJ Sound Mixer dengan rotary knob (Speed, Filter Low-Pass 900 Hz - 20 kHz, Reverb, Bass) dan tombol FX pads (Bass Boost, Lo-Fi, Spatial, 8D)",
-    "Polling room aktif lintas tab agar musik tetap sinkron walau membuka Cari, Beranda, atau Library",
-    "Macro 10 mode sekarang mengubah posisi knob & pad sebagai titik awal yang bebas di-mix lagi"
+    "Tombol Refresh & Leave di Dengar Bareng diperbesar (42dp) dan dipisah ke 2 baris agar tidak terjepit di layar HP",
+    "Tombol & input manual Relay dihapus di Android: koneksi otomatis terkunci ke server Cloudflare HTTPS yang aman",
+    "Sinkronisasi musik real-time di Dengar Bareng lintas tab + DJ Sound Mixer (rotary knob Speed, Filter, Reverb, Bass + FX pads)"
 )
 
 @Composable

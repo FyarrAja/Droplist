@@ -178,7 +178,7 @@ fun DropfastRoot(
     var listenSession by remember {
         mutableStateOf(
             ListenSessionState(
-                serverUrl = library.relayUrl.takeIf { it.isNotBlank() && it != "http://127.0.0.1:8787" } ?: DEFAULT_RELAY_URL,
+                serverUrl = DEFAULT_RELAY_URL,
                 displayName = library.listenName.ifBlank { library.accountName.ifBlank { "Listener" } }
             )
         )
