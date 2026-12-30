@@ -7,6 +7,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.dropfast.android.data.DropfastStore
 import com.dropfast.android.data.InnerTubeClient
+import com.dropfast.android.data.UpdateCheckJobService
 
 class DropfastApp : Application(), ImageLoaderFactory {
     lateinit var store: DropfastStore
@@ -18,6 +19,7 @@ class DropfastApp : Application(), ImageLoaderFactory {
         super.onCreate()
         store = DropfastStore(this)
         api = InnerTubeClient(store)
+        UpdateCheckJobService.schedule(this)
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

@@ -98,9 +98,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Menghapus fitur Gabung 2 Lagu (Mashup 2-in-1)",
-    "Menu EQ baru yang lebih simpel, keren & advanced: 3 tab rapi (EQ, FX, Auto-Mix), kurva 7-band sentuh langsung, plus slider cepat Bass / Vokal / Air",
-    "Dengar Bareng lebih bersih tanpa label gembok HTTPS, dan input kode room otomatis huruf besar + tanda strip (XXXX-XXXX)"
+    "Notifikasi update kini dicek otomatis di background (±15 menit via JobScheduler, tetap berjalan walau app ditutup & setelah restart HP)",
+    "Menu EQ 3 tab rapi (EQ, FX, Auto-Mix) dengan kurva 7-band sentuh langsung & slider cepat Bass / Vokal / Air",
+    "Dengar Bareng lebih bersih tanpa label gembok HTTPS, kode room otomatis huruf besar + tanda strip (XXXX-XXXX)"
 )
 
 @Composable
