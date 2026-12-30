@@ -4438,7 +4438,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let rules_h = if app.saved.mix_rules.is_empty() { 0.0 } else { 28.0 };
     let picker_row_count = picker_rows.len().min(4);
     let picker_h = if picker_row_count == 0 { 22.0 } else { picker_row_count as f32 * 26.0 + 4.0 };
-    let mix_card_h = 204.0 + picker_h + rules_h;
+    let mix_card_h = 182.0 + picker_h + rules_h;
     let curve_h = 152.0;
     let sliders_h = 6.0 * 36.0;
     let pads_h = 84.0;
@@ -4530,16 +4530,30 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let search_r = Rect::from_min_size(pos2(mrect.left() + 12.0, deck_a.bottom() + 8.0), vec2(mrect.width() - 24.0, 28.0));
         ui.painter().rect(search_r, 10.0, veil(0.08), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
         let mut q_draft = app.mix_search_query.clone();
-        let edit_r = search_r.shrink2(vec2(10.0, 4.0));
-        let edit = ui.put(
-            edit_r,
-            egui::TextEdit::singleline(&mut q_draft)
-                .frame(false)
-                .font(sans(11.5))
-                .text_color(TEXT)
-                .hint_text(if app.mix_search_busy { "Searching YouTube..." } else { "Search any YouTube song / remix for Deck B..." }),
+        let edit_r = search_r.shrink2(vec2(10.0, 2.0));
+        let mut search_changed = false;
+        ui.scope_builder(
+            UiBuilder::new()
+                .id_salt("mix-search-scope")
+                .max_rect(edit_r)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                let edit = ui.add_sized(
+                    edit_r.size(),
+                    egui::TextEdit::singleline(&mut q_draft)
+                        .frame(false)
+                        .font(sans(11.5))
+                        .text_color(TEXT)
+                        .hint_text(if app.mix_search_busy {
+                            "Searching YouTube..."
+                        } else {
+                            "Search any YouTube song / remix for Deck B..."
+                        }),
+                );
+                search_changed = edit.changed();
+            },
         );
-        if edit.changed() {
+        if search_changed {
             out.push(Action::SetMixSearchQuery(q_draft));
         }
 
