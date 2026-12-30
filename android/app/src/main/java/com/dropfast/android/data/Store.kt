@@ -79,16 +79,16 @@ class DropfastStore(context: Context) {
         val exists = existsLocal || existsRemote
         val nextLocal = if (exists) cur.liked.filterNot { it.key == item.key } else listOf(item) + cur.liked
         val nextRemote = if (exists) cur.accountLiked.filterNot { it.key == item.key } else cur.accountLiked
-        commit(cur.copy(liked = nextLocal.take(500), accountLiked = nextRemote))
+        commit(cur.copy(liked = nextLocal, accountLiked = nextRemote))
         return !exists
     }
 
     fun setAccountLiked(items: List<TrackItem>) {
-        commit(_state.value.copy(accountLiked = items.distinctBy { it.key }.take(500)))
+        commit(_state.value.copy(accountLiked = items.distinctBy { it.key }))
     }
 
     fun setAccountCollections(items: List<TrackItem>) {
-        commit(_state.value.copy(accountCollections = items.distinctBy { it.browseId.ifBlank { it.key } }.take(300)))
+        commit(_state.value.copy(accountCollections = items.distinctBy { it.browseId.ifBlank { it.key } }))
     }
 
     fun toggleSaveCollection(item: TrackItem): Boolean {
@@ -99,14 +99,14 @@ class DropfastStore(context: Context) {
         } else {
             listOf(item) + cur.savedCollections
         }
-        commit(cur.copy(savedCollections = next.take(200)))
+        commit(cur.copy(savedCollections = next))
         return !exists
     }
 
     fun pushHistory(item: TrackItem) {
         if (!item.isSong) return
         val cur = _state.value
-        val next = (listOf(item) + cur.history.filterNot { it.videoId == item.videoId }).take(60)
+        val next = (listOf(item) + cur.history.filterNot { it.videoId == item.videoId }).take(500)
         commit(cur.copy(history = next))
     }
 
@@ -144,7 +144,7 @@ class DropfastStore(context: Context) {
 
     fun saveQueue(queue: List<TrackItem>, index: Int, positionMs: Long) {
         val cur = _state.value
-        commit(cur.copy(lastQueue = queue.take(150), lastIndex = index, lastPositionMs = positionMs))
+        commit(cur.copy(lastQueue = queue, lastIndex = index, lastPositionMs = positionMs))
     }
 
     fun setShuffle(enabled: Boolean) {

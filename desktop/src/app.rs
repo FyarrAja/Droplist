@@ -33,7 +33,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const RECENT_LIMIT: usize = 100;
+const RECENT_LIMIT: usize = 500;
 const SEARCH_HISTORY_LIMIT: usize = 12;
 const CACHED_PAGES: usize = 10;
 const PAGES_KEPT_ON_TRIM: usize = 4;
@@ -665,7 +665,9 @@ enum Event {
     ListenCreated(Result<(String, String, String, RoomState, String, Option<String>), String>),
     ListenJoined(Result<(String, String, RoomState), String>),
     ListenSynced(Result<RoomState, String>),
-    PlaylistSynced(Result<(String, &'static str, Vec<Item>), String>),
+    PlaylistSyncBatch { title: String, source: &'static str, items: Vec<Item>, replace: bool },
+    PlaylistSyncProgress { title: String, source: &'static str, done: usize, total: usize, matched: usize },
+    PlaylistSynced(Result<(String, &'static str, usize, Option<String>), String>),
 }
 
 #[cfg(feature = "capture")]
@@ -1904,14 +1906,27 @@ impl App {
                     self.updating = false;
                     self.update_status = format!("The update did not install: {reason}");
                 }
-                Event::PlaylistSynced(res) => match res {
-                    Ok((title, src, items)) => {
-                        if items.is_empty() {
-                            self.import_status = format!("No matching songs found in \"{title}\" ({src}).");
-                        } else {
-                            let count = items.len();
+                Event::PlaylistSyncBatch { title, source, items, replace } => {
+                    if !items.is_empty() {
+                        if replace {
                             let _ = playback.play(items, 0);
-                            self.import_status = format!("Synced {count} songs from \"{title}\" ({src}).");
+                        } else {
+                            playback.extend(items);
+                        }
+                        self.import_status = format!("Loading \"{title}\" ({source})... {} tracks in queue.", playback.queue().len());
+                    }
+                }
+                Event::PlaylistSyncProgress { title, source, done, total, matched } => {
+                    self.import_status = format!("Syncing \"{title}\" ({source}): {done}/{total} ({matched} matched)...");
+                }
+                Event::PlaylistSynced(res) => match res {
+                    Ok((title, src, count, note)) => {
+                        if count == 0 {
+                            self.import_status = format!("No matching songs found in \"{title}\" ({src}).");
+                        } else if let Some(n) = note {
+                            self.import_status = format!("Synced {count} songs from \"{title}\" ({src}). {n}");
+                        } else {
+                            self.import_status = format!("Synced {count} songs from \"{title}\" ({src}) with zero limit.");
                         }
                     }
                     Err(err) => self.import_status = err,
@@ -2720,10 +2735,17 @@ impl App {
             }
             Action::ImportM3u => {
                 let path = self.import_path.trim().to_owned();
-                if path.starts_with("https://") || path.starts_with("http://") {
-                    self.import_status = "Syncing playlist link...".to_owned();
-                    self.background(move |yt| {
-                        let out = features::fetch_playlist_link(&yt.agent, &path).and_then(|(kind, remote)| match kind {
+                if path.is_empty() {
+                    self.import_status = "Paste a playlist link or path to an .m3u8 / .csv file.".to_owned();
+                } else if path.starts_with("https://") || path.starts_with("http://") {
+                    self.import_status = "Fetching playlist link...".to_owned();
+                    let (yt, events) = (self.yt.clone(), self.sender.clone());
+                    std::thread::spawn(move || {
+                        let send_ev = |ev: Event| {
+                            let _ = events.send(ev);
+                            wake::wake();
+                        };
+                        let res = features::fetch_playlist_link(&yt.agent, &path).and_then(|(kind, remote)| match kind {
                             features::PlaylistLinkKind::YouTube(list_id) => {
                                 let bid = if list_id.starts_with("VL") { list_id } else { format!("VL{list_id}") };
                                 let page = yt.browse(&bid, &|_| {})?;
@@ -2735,51 +2757,166 @@ impl App {
                                     .unwrap_or("YouTube Playlist")
                                     .to_owned();
                                 let songs = page.songs();
-                                Ok((title, "YouTube", songs))
+                                let total = songs.len();
+                                if !songs.is_empty() {
+                                    send_ev(Event::PlaylistSyncBatch { title: title.clone(), source: "YouTube", items: songs, replace: true });
+                                }
+                                Ok((title, "YouTube", total, None))
                             }
                             _ => {
                                 let pl = remote.ok_or_else(|| "Empty playlist link response.".to_owned())?;
-                                let mut found = Vec::new();
+                                let total = pl.entries.len();
                                 let mut seen = HashSet::new();
-                                for q in pl.queries.into_iter().take(35) {
-                                    if let Ok(page) = yt.search(&q)
-                                        && let Some(hit) = page
-                                            .sections
-                                            .into_iter()
-                                            .flat_map(|s| s.items)
-                                            .find(|it| it.is_song() && !it.video_id.is_empty())
-                                        && seen.insert(hit.video_id.clone())
+                                let mut batch = Vec::new();
+                                let mut matched = 0usize;
+                                let mut first_batch = true;
+                                for (idx, entry) in pl.entries.into_iter().enumerate() {
+                                    let resolved = if let Some(vid) = entry.video_id {
+                                        Some(Item {
+                                            title: if entry.title.is_empty() { entry.query.clone() } else { entry.title },
+                                            subtitle: entry.artist,
+                                            duration: entry.duration,
+                                            video_id: vid,
+                                            ..Default::default()
+                                        })
+                                    } else {
+                                        let mut hit = yt
+                                            .search(&entry.query)
+                                            .ok()
+                                            .and_then(|p| p.sections.into_iter().flat_map(|s| s.items).find(|it| it.is_song() && !it.video_id.is_empty()));
+                                        if hit.is_none() {
+                                            std::thread::sleep(Duration::from_millis(350));
+                                            hit = yt
+                                                .search(&entry.query)
+                                                .ok()
+                                                .and_then(|p| p.sections.into_iter().flat_map(|s| s.items).find(|it| it.is_song() && !it.video_id.is_empty()));
+                                        }
+                                        hit
+                                    };
+                                    if let Some(item) = resolved
+                                        && seen.insert(item.video_id.clone())
                                     {
-                                        found.push(hit);
+                                        matched += 1;
+                                        batch.push(item);
+                                        if (first_batch && batch.len() >= 15) || batch.len() >= 40 {
+                                            send_ev(Event::PlaylistSyncBatch {
+                                                title: pl.title.clone(),
+                                                source: pl.source_label,
+                                                items: std::mem::take(&mut batch),
+                                                replace: first_batch,
+                                            });
+                                            first_batch = false;
+                                        }
+                                    }
+                                    if (idx + 1) % 5 == 0 || idx + 1 == total {
+                                        send_ev(Event::PlaylistSyncProgress {
+                                            title: pl.title.clone(),
+                                            source: pl.source_label,
+                                            done: idx + 1,
+                                            total,
+                                            matched,
+                                        });
                                     }
                                 }
-                                Ok((pl.title, pl.source_label, found))
+                                if !batch.is_empty() {
+                                    send_ev(Event::PlaylistSyncBatch {
+                                        title: pl.title.clone(),
+                                        source: pl.source_label,
+                                        items: batch,
+                                        replace: first_batch,
+                                    });
+                                }
+                                Ok((pl.title, pl.source_label, matched, pl.note))
                             }
                         });
-                        Some(Event::PlaylistSynced(out))
+                        send_ev(Event::PlaylistSynced(res));
                     });
                 } else {
                     match std::fs::read_to_string(&path) {
-                    Ok(raw) => {
-                        let queries = features::parse_m3u(&raw);
-                        if queries.is_empty() {
-                            self.import_status = "No tracks found in that playlist file.".to_owned();
-                        } else {
-                            let count = queries.len();
-                            for term in queries.iter().rev().take(12) {
-                                if !self.saved.search_history.iter().any(|h| h.eq_ignore_ascii_case(term)) {
-                                    self.saved.search_history.insert(0, term.clone());
-                                }
+                        Ok(raw) => {
+                            let entries = features::parse_playlist_entries(&raw);
+                            if entries.is_empty() {
+                                self.import_status = "No tracks found in that playlist file.".to_owned();
+                            } else {
+                                let title = std::path::Path::new(&path)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Imported File")
+                                    .to_owned();
+                                let total = entries.len();
+                                self.import_status = format!("Importing {total} tracks from \"{title}\"...");
+                                let (yt, events) = (self.yt.clone(), self.sender.clone());
+                                std::thread::spawn(move || {
+                                    let send_ev = |ev: Event| {
+                                        let _ = events.send(ev);
+                                        wake::wake();
+                                    };
+                                    let mut seen = HashSet::new();
+                                    let mut batch = Vec::new();
+                                    let mut matched = 0usize;
+                                    let mut first_batch = true;
+                                    for (idx, entry) in entries.into_iter().enumerate() {
+                                        let resolved = if let Some(vid) = entry.video_id {
+                                            Some(Item {
+                                                title: if entry.title.is_empty() { entry.query.clone() } else { entry.title },
+                                                subtitle: entry.artist,
+                                                duration: entry.duration,
+                                                video_id: vid,
+                                                ..Default::default()
+                                            })
+                                        } else {
+                                            let mut hit = yt
+                                                .search(&entry.query)
+                                                .ok()
+                                                .and_then(|p| p.sections.into_iter().flat_map(|s| s.items).find(|it| it.is_song() && !it.video_id.is_empty()));
+                                            if hit.is_none() {
+                                                std::thread::sleep(Duration::from_millis(350));
+                                                hit = yt
+                                                    .search(&entry.query)
+                                                    .ok()
+                                                    .and_then(|p| p.sections.into_iter().flat_map(|s| s.items).find(|it| it.is_song() && !it.video_id.is_empty()));
+                                            }
+                                            hit
+                                        };
+                                        if let Some(item) = resolved
+                                            && seen.insert(item.video_id.clone())
+                                        {
+                                            matched += 1;
+                                            batch.push(item);
+                                            if (first_batch && batch.len() >= 15) || batch.len() >= 40 {
+                                                send_ev(Event::PlaylistSyncBatch {
+                                                    title: title.clone(),
+                                                    source: "File",
+                                                    items: std::mem::take(&mut batch),
+                                                    replace: first_batch,
+                                                });
+                                                first_batch = false;
+                                            }
+                                        }
+                                        if (idx + 1) % 5 == 0 || idx + 1 == total {
+                                            send_ev(Event::PlaylistSyncProgress {
+                                                title: title.clone(),
+                                                source: "File",
+                                                done: idx + 1,
+                                                total,
+                                                matched,
+                                            });
+                                        }
+                                    }
+                                    if !batch.is_empty() {
+                                        send_ev(Event::PlaylistSyncBatch {
+                                            title: title.clone(),
+                                            source: "File",
+                                            items: batch,
+                                            replace: first_batch,
+                                        });
+                                    }
+                                    send_ev(Event::PlaylistSynced(Ok((title, "File", matched, None))));
+                                });
                             }
-                            self.saved.search_history.truncate(12);
-                            let first = queries[0].clone();
-                            self.import_status = format!("Imported {count} tracks into recent search queue.");
-                            self.query = first.clone();
-                            self.go(Route::Search(first));
                         }
+                        Err(err) => self.import_status = format!("Could not read playlist: {err}"),
                     }
-                    Err(err) => self.import_status = format!("Could not read playlist: {err}"),
-                }
                 }
             }
             Action::StartQuiz => {

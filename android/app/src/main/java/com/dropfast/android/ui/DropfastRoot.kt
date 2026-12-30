@@ -115,6 +115,7 @@ import com.dropfast.android.data.exportCsv
 import com.dropfast.android.data.exportM3u8
 import com.dropfast.android.data.importBackupJson
 import com.dropfast.android.data.parseM3u
+import com.dropfast.android.data.parsePlaylistEntries
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.abs
@@ -478,33 +479,33 @@ fun DropfastRoot(
 
     val importM3uLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
-            val res = runCatching {
-                val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("Tidak bisa membaca file playlist")
-                parseM3u(raw)
-            }
-            withContext(Dispatchers.Main) {
-                res.onFailure {
-                    backupStatus = it.message ?: "Gagal membaca file M3U."
-                }.onSuccess { queries ->
-                    if (queries.isEmpty()) {
-                        backupStatus = "Tidak ada judul lagu ditemukan di file M3U."
-                        return@onSuccess
-                    }
-                    backupStatus = "Mengimpor ${queries.size} lagu dari M3U..."
-                    var added = 0
-                    for (q in queries.take(15)) {
-                        val hit = api.search(q).getOrNull()
-                            ?.flatMap { it.items }
-                            ?.firstOrNull { it.isSong }
-                        if (hit != null) {
-                            playback.addToQueueNext(hit)
-                            added += 1
-                        }
-                    }
-                    backupStatus = "Berhasil menambahkan $added lagu dari playlist M3U ke antrean."
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: error("Tidak bisa membaca file playlist")
+                    parsePlaylistEntries(raw)
                 }
+            }
+            res.onFailure {
+                backupStatus = it.message ?: "Gagal membaca file playlist."
+            }.onSuccess { entries ->
+                if (entries.isEmpty()) {
+                    backupStatus = "Tidak ada judul lagu ditemukan di file playlist."
+                    return@onSuccess
+                }
+                backupStatus = "Mengimpor ${entries.size} lagu tanpa limit..."
+                val matched = PlaylistLinkSync.resolveEntriesToTracks(
+                    entries = entries,
+                    api = api,
+                    onProgress = { done, total, found ->
+                        backupStatus = "Impor file: $done/$total ($found cocok)..."
+                    },
+                    onBatch = { batch, isFirst ->
+                        if (isFirst) playback.playFromList(batch, 0) else playback.appendToQueueBatch(batch)
+                    }
+                )
+                backupStatus = "Selesai! $matched dari ${entries.size} lagu masuk antrean tanpa limit."
             }
         }
     }
@@ -1236,15 +1237,21 @@ fun DropfastRoot(
                                 }
                                 else -> {
                                     val pl = remote ?: return@onSuccess
-                                    backupStatus = "${pl.sourceLabel}: menyinkronkan ${pl.queries.size} lagu dari \"${pl.title}\"..."
-                                    val resolved = PlaylistLinkSync.resolveQueriesToTracks(pl.queries, api) { done, total ->
-                                        backupStatus = "Menyinkronkan \"${pl.title}\" ($done/$total)..."
-                                    }
-                                    if (resolved.isEmpty()) {
-                                        backupStatus = "Tidak ada lagu yang cocok ditemukan."
-                                    } else {
-                                        playback.playFromList(resolved, 0)
-                                        backupStatus = "Selesai! ${resolved.size} lagu dari \"${pl.title}\" (${pl.sourceLabel}) masuk antrean."
+                                    backupStatus = "${pl.sourceLabel}: menyinkronkan ${pl.entries.size} lagu dari \"${pl.title}\"..."
+                                    val matched = PlaylistLinkSync.resolveEntriesToTracks(
+                                        entries = pl.entries,
+                                        api = api,
+                                        onProgress = { done, total, found ->
+                                            backupStatus = "Sinkron \"${pl.title}\": $done/$total ($found cocok)..."
+                                        },
+                                        onBatch = { batch, isFirst ->
+                                            if (isFirst) playback.playFromList(batch, 0) else playback.appendToQueueBatch(batch)
+                                        }
+                                    )
+                                    backupStatus = when {
+                                        matched == 0 -> "Tidak ada lagu yang cocok ditemukan."
+                                        pl.note != null -> "Selesai! $matched lagu dari \"${pl.title}\" (${pl.sourceLabel}) masuk antrean. ${pl.note}"
+                                        else -> "Selesai! $matched lagu dari \"${pl.title}\" (${pl.sourceLabel}) masuk antrean tanpa limit."
                                     }
                                 }
                             }

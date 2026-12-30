@@ -256,6 +256,22 @@ class PlaybackController(
         store.saveQueue(list, cur.currentIndex, cur.positionMs)
     }
 
+    fun appendToQueueBatch(items: List<TrackItem>) {
+        val valid = items.filter { it.isSong && it.videoId.isNotBlank() }
+        if (valid.isEmpty()) return
+        val cur = _state.value
+        if (cur.queue.isEmpty()) {
+            playFromList(valid, 0)
+            return
+        }
+        val existingIds = cur.queue.mapTo(HashSet()) { it.videoId }
+        val fresh = valid.filter { existingIds.add(it.videoId) }
+        if (fresh.isEmpty()) return
+        val merged = cur.queue + fresh
+        _state.value = cur.copy(queue = merged)
+        store.saveQueue(merged, cur.currentIndex, cur.positionMs)
+    }
+
     fun removeFromQueue(index: Int) {
         val cur = _state.value
         if (index !in cur.queue.indices) return

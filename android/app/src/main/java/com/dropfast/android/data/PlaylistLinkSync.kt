@@ -2,6 +2,7 @@ package com.dropfast.android.data
 
 import com.dropfast.android.model.TrackItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -23,17 +24,19 @@ sealed class PlaylistLinkKind {
 
 data class RemotePlaylist(
     val title: String,
-    val queries: List<String>,
-    val sourceLabel: String
-)
+    val entries: List<PlaylistEntry>,
+    val sourceLabel: String,
+    val note: String? = null
+) {
+    val queries: List<String> get() = entries.map { it.query }
+}
 
 object PlaylistLinkSync {
-    private const val MAX_BYTES = 2 * 1024 * 1024
-    private const val MAX_TRACKS = 50
+    private const val MAX_BYTES = 32 * 1024 * 1024
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
@@ -80,33 +83,41 @@ object PlaylistLinkSync {
             ?.get("data")?.jsonObject
             ?.get("entity")?.jsonObject ?: return null
         val title = entity["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "Spotify Playlist" }
-        val queries = entity["trackList"]?.jsonArray.orEmpty().mapNotNull { el ->
+        val seen = HashSet<String>()
+        val entries = entity["trackList"]?.jsonArray.orEmpty().mapNotNull { el ->
             val obj = el.jsonObject
             val name = obj["title"]?.jsonPrimitive?.contentOrNull?.replace('\u00A0', ' ')?.trim().orEmpty()
             val artist = obj["subtitle"]?.jsonPrimitive?.contentOrNull?.replace('\u00A0', ' ')?.trim().orEmpty()
-            when {
-                name.isBlank() -> null
-                artist.isBlank() -> name
-                else -> "$artist - $name"
-            }
-        }.distinct().take(MAX_TRACKS)
-        return if (queries.isEmpty()) null else RemotePlaylist(title, queries, "Spotify")
+            if (name.isBlank()) return@mapNotNull null
+            val q = if (artist.isBlank()) name else "$artist - $name"
+            if (!seen.add(q.lowercase())) return@mapNotNull null
+            PlaylistEntry(query = q, title = name, artist = artist)
+        }
+        val note = if (entries.size >= 95) "Embed Spotify hanya memuat ~100 lagu; ekspor ke .csv untuk 400+ lagu tanpa limit." else null
+        return if (entries.isEmpty()) null else RemotePlaylist(title, entries, "Spotify", note)
+    }
+
+    fun parseDeezerTracksPage(raw: String): Pair<List<PlaylistEntry>, String?> {
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return emptyList<PlaylistEntry>() to null
+        val arr = root["data"]?.jsonArray ?: root["tracks"]?.jsonObject?.get("data")?.jsonArray ?: return emptyList<PlaylistEntry>() to null
+        val entries = arr.mapNotNull { el ->
+            val obj = el.jsonObject
+            val name = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val artist = obj["artist"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (name.isBlank()) return@mapNotNull null
+            val q = if (artist.isBlank()) name else "$artist - $name"
+            PlaylistEntry(query = q, title = name, artist = artist)
+        }
+        val next = root["next"]?.jsonPrimitive?.contentOrNull
+        return entries to next
     }
 
     fun parseDeezerPlaylistJson(raw: String): RemotePlaylist? {
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
         val title = root["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "Deezer Playlist" }
-        val queries = root["tracks"]?.jsonObject?.get("data")?.jsonArray.orEmpty().mapNotNull { el ->
-            val obj = el.jsonObject
-            val name = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val artist = obj["artist"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            when {
-                name.isBlank() -> null
-                artist.isBlank() -> name
-                else -> "$artist - $name"
-            }
-        }.distinct().take(MAX_TRACKS)
-        return if (queries.isEmpty()) null else RemotePlaylist(title, queries, "Deezer")
+        val seen = HashSet<String>()
+        val entries = parseDeezerTracksPage(raw).first.filter { seen.add(it.query.lowercase()) }
+        return if (entries.isEmpty()) null else RemotePlaylist(title, entries, "Deezer")
     }
 
     fun parseAppleMusicHtml(html: String): RemotePlaylist? {
@@ -115,21 +126,21 @@ object PlaylistLinkSync {
             val obj = runCatching { json.parseToJsonElement(block).jsonObject }.getOrNull() ?: continue
             val tracks = obj["track"]?.jsonArray ?: continue
             val title = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "Apple Music Playlist" }
-            val queries = tracks.mapNotNull { el ->
+            val seen = HashSet<String>()
+            val entries = tracks.mapNotNull { el ->
                 val t = el.jsonObject
                 val name = t["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val by = t["byArtist"]?.let { ba ->
                     runCatching { ba.jsonArray.firstOrNull()?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull }.getOrNull()
                         ?: runCatching { ba.jsonObject["name"]?.jsonPrimitive?.contentOrNull }.getOrNull()
                 }.orEmpty().trim()
-                when {
-                    name.isBlank() -> null
-                    by.isBlank() -> name
-                    else -> "$by - $name"
-                }
-            }.distinct().take(MAX_TRACKS)
-            if (queries.isNotEmpty()) {
-                return RemotePlaylist(title, queries, "Apple Music")
+                if (name.isBlank()) return@mapNotNull null
+                val q = if (by.isBlank()) name else "$by - $name"
+                if (!seen.add(q.lowercase())) return@mapNotNull null
+                PlaylistEntry(query = q, title = name, artist = by)
+            }
+            if (entries.isNotEmpty()) {
+                return RemotePlaylist(title, entries, "Apple Music")
             }
         }
         return null
@@ -151,7 +162,7 @@ object PlaylistLinkSync {
                     val n = input.read(buf)
                     if (n <= 0) break
                     total += n
-                    check(total <= MAX_BYTES) { "Respons playlist terlalu besar" }
+                    check(total <= MAX_BYTES) { "Respons playlist terlalu besar (>32 MB)" }
                     out.write(buf, 0, n)
                 }
                 out.toByteArray()
@@ -172,9 +183,28 @@ object PlaylistLinkSync {
                     kind to parsed
                 }
                 is PlaylistLinkKind.Deezer -> {
-                    val raw = fetchText("https://api.deezer.com/playlist/${kind.playlistId}")
-                    val parsed = parseDeezerPlaylistJson(raw) ?: error("Playlist Deezer kosong atau privat.")
-                    kind to parsed
+                    val metaRaw = fetchText("https://api.deezer.com/playlist/${kind.playlistId}")
+                    val title = runCatching {
+                        json.parseToJsonElement(metaRaw).jsonObject["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                    }.getOrNull().orEmpty().ifBlank { "Deezer Playlist" }
+                    val seenQ = HashSet<String>()
+                    val seenUrls = HashSet<String>()
+                    val allEntries = mutableListOf<PlaylistEntry>()
+                    var nextUrl: String? = "https://api.deezer.com/playlist/${kind.playlistId}/tracks?limit=100"
+                    while (nextUrl != null && seenUrls.add(nextUrl)) {
+                        val pageRaw = runCatching { fetchText(nextUrl) }.getOrNull() ?: break
+                        val (pageItems, next) = parseDeezerTracksPage(pageRaw)
+                        for (entry in pageItems) {
+                            if (seenQ.add(entry.query.lowercase())) allEntries.add(entry)
+                        }
+                        nextUrl = next
+                    }
+                    if (allEntries.isEmpty()) {
+                        val fallback = parseDeezerPlaylistJson(metaRaw) ?: error("Playlist Deezer kosong atau privat.")
+                        kind to fallback
+                    } else {
+                        kind to RemotePlaylist(title, allEntries, "Deezer")
+                    }
                 }
                 is PlaylistLinkKind.AppleMusic -> {
                     val html = fetchText(kind.url)
@@ -183,31 +213,61 @@ object PlaylistLinkSync {
                 }
                 is PlaylistLinkKind.DirectFile -> {
                     val text = fetchText(kind.url)
-                    val queries = parseM3u(text).take(MAX_TRACKS)
-                    check(queries.isNotEmpty()) { "Tidak ada judul lagu ditemukan di link file tersebut." }
-                    kind to RemotePlaylist("Playlist URL", queries, "Link")
+                    val entries = parsePlaylistEntries(text)
+                    check(entries.isNotEmpty()) { "Tidak ada judul lagu ditemukan di link file tersebut." }
+                    kind to RemotePlaylist("Playlist URL", entries, "Link")
                 }
             }
         }
     }
 
-    suspend fun resolveQueriesToTracks(
-        queries: List<String>,
+    suspend fun resolveEntriesToTracks(
+        entries: List<PlaylistEntry>,
         api: InnerTubeClient,
-        onProgress: (Int, Int) -> Unit
-    ): List<TrackItem> {
-        val out = mutableListOf<TrackItem>()
-        val seen = mutableSetOf<String>()
-        val target = queries.take(35)
-        target.forEachIndexed { idx, q ->
-            onProgress(idx + 1, target.size)
-            val hit = api.search(q).getOrNull()
-                ?.flatMap { it.items }
-                ?.firstOrNull { it.isSong && it.videoId.isNotBlank() }
+        onProgress: (done: Int, total: Int, matched: Int) -> Unit,
+        onBatch: (items: List<TrackItem>, isFirstBatch: Boolean) -> Unit
+    ): Int {
+        val seen = HashSet<String>()
+        val batch = mutableListOf<TrackItem>()
+        var matched = 0
+        var firstBatch = true
+        val total = entries.size
+        entries.forEachIndexed { idx, entry ->
+            val hit = if (!entry.videoId.isNullOrBlank()) {
+                TrackItem(
+                    title = entry.title.ifBlank { entry.query },
+                    artist = entry.artist,
+                    duration = entry.duration,
+                    videoId = entry.videoId
+                )
+            } else {
+                var found = api.search(entry.query).getOrNull()
+                    ?.flatMap { it.items }
+                    ?.firstOrNull { it.isSong && it.videoId.isNotBlank() }
+                if (found == null) {
+                    delay(350)
+                    found = api.search(entry.query).getOrNull()
+                        ?.flatMap { it.items }
+                        ?.firstOrNull { it.isSong && it.videoId.isNotBlank() }
+                }
+                found
+            }
             if (hit != null && seen.add(hit.videoId)) {
-                out.add(hit)
+                matched += 1
+                batch.add(hit)
+                if ((firstBatch && batch.size >= 15) || batch.size >= 40) {
+                    onBatch(batch.toList(), firstBatch)
+                    batch.clear()
+                    firstBatch = false
+                }
+            }
+            if ((idx + 1) % 5 == 0 || idx + 1 == total) {
+                onProgress(idx + 1, total, matched)
             }
         }
-        return out
+        if (batch.isNotEmpty()) {
+            onBatch(batch.toList(), firstBatch)
+        }
+        return matched
     }
 }

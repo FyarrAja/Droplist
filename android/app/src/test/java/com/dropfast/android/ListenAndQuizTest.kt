@@ -13,6 +13,7 @@ import com.dropfast.android.data.exportCsv
 import com.dropfast.android.data.exportM3u8
 import com.dropfast.android.data.importBackupJson
 import com.dropfast.android.data.parseM3u
+import com.dropfast.android.data.parsePlaylistEntries
 import com.dropfast.android.data.smartOrderRadio
 import com.dropfast.android.data.smartShuffleUpcoming
 import com.dropfast.android.model.AccentTheme
@@ -146,9 +147,22 @@ class ListenAndQuizTest {
         assertEquals("Vibe", sp!!.title)
         assertEquals(listOf("Daniel Caesar - Always"), sp.queries)
 
-        val dzJson = """{"title":"Chill","tracks":{"data":[{"title":"Snooze","artist":{"name":"SZA"}}]}}"""
+        val dzJson = """{"title":"Chill","tracks":{"data":[{"title":"Snooze","artist":{"name":"SZA"}}]},"next":"https://api.deezer.com/playlist/1/tracks?index=100"}"""
         val dz = PlaylistLinkSync.parseDeezerPlaylistJson(dzJson)
         assertEquals(listOf("SZA - Snooze"), dz!!.queries)
+        assertEquals("https://api.deezer.com/playlist/1/tracks?index=100", PlaylistLinkSync.parseDeezerTracksPage(dzJson).second)
+
+        val bigM3u = buildString {
+            appendLine("#EXTM3U")
+            for (i in 0 until 450) {
+                appendLine("#EXTINF:180,Artist $i - Song $i")
+                appendLine("https://music.youtube.com/watch?v=id${i.toString().padStart(9, '0')}")
+            }
+        }
+        val parsedBig = parsePlaylistEntries(bigM3u)
+        assertEquals(450, parsedBig.size)
+        assertEquals("id000000000", parsedBig.first().videoId)
+        assertEquals("id000000449", parsedBig.last().videoId)
     }
 
     @Test

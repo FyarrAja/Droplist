@@ -97,9 +97,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Studio Fidelity: resampler 4-point Catmull-Rom (Desktop), TPDF dither 16-bit saat DSP aktif (Android), dan peak meter L/R real-time",
-    "Saved Custom EQ Presets: simpan, terapkan, dan hapus hingga 8 racikan EQ 10-band + Low/High Shelf + Preamp Trim (ikut backup JSON)",
-    "Kontrol Presisi: Output Preamp Trim (-6..+6 dB), Stereo Balance L/R, dan panel Slider 10-Band lipat (0.1 dB)"
+    "Tanpa limit playlist sync/impor/ekspor: hapus batas 15/35/50/60 lagu, browse & liked YT Music ikut continuation penuh, plus pagination Deezer API (?limit=100)",
+    "Impor instan < 1 detik untuk file .m3u8/.csv ber-URL YouTube (termasuk hasil ekspor Dropfast) tanpa pencarian ulang + live progress & batch antrean bertahap",
+    "Batas file link naik ke 32 MB, koleksi/antrean tersimpan tanpa potongan kecil, dan riwayat diperluas ke 500 lagu"
 )
 
 @Composable

@@ -482,8 +482,22 @@ class InnerTubeClient(private val store: DropfastStore) {
         runCatching {
             val resp = musicPost("browse", buildJsonObject { put("browseId", browseId) })
             val title = findHeaderTitle(resp).ifBlank { "Koleksi" }
-            val tracks = parseSections(resp).flatMap { it.items }.filter { it.isSong }.distinctBy { it.videoId }
-            title to tracks
+            val out = mutableListOf<TrackItem>()
+            out.addAll(parseSections(resp).flatMap { it.items }.filter { it.isSong })
+            val seenTokens = HashSet<String>()
+            var token = findContinuation(resp)
+            while (!token.isNullOrBlank() && seenTokens.add(token)) {
+                val next = runCatching {
+                    musicPost(
+                        "browse",
+                        buildJsonObject { put("continuation", token) },
+                        queryParams = mapOf("ctoken" to token, "continuation" to token, "type" to "next")
+                    )
+                }.getOrNull() ?: break
+                out.addAll(parseSections(next).flatMap { it.items }.filter { it.isSong })
+                token = findContinuation(next)
+            }
+            title to out.distinctBy { it.videoId }
         }
     }
 
@@ -513,17 +527,18 @@ class InnerTubeClient(private val store: DropfastStore) {
             var resp = musicPost("browse", buildJsonObject { put("browseId", "VLLM") })
             val out = mutableListOf<TrackItem>()
             out.addAll(parseSections(resp).flatMap { it.items }.filter { it.isSong })
+            val seenTokens = HashSet<String>()
             var token = findContinuation(resp)
-            var pages = 1
-            while (!token.isNullOrBlank() && pages < 5) {
-                val next = musicPost(
-                    "browse",
-                    buildJsonObject { put("continuation", token) },
-                    queryParams = mapOf("ctoken" to token, "continuation" to token, "type" to "next")
-                )
+            while (!token.isNullOrBlank() && seenTokens.add(token)) {
+                val next = runCatching {
+                    musicPost(
+                        "browse",
+                        buildJsonObject { put("continuation", token) },
+                        queryParams = mapOf("ctoken" to token, "continuation" to token, "type" to "next")
+                    )
+                }.getOrNull() ?: break
                 out.addAll(parseSections(next).flatMap { it.items }.filter { it.isSong })
                 token = findContinuation(next)
-                pages += 1
             }
             out.distinctBy { it.videoId }
         }

@@ -227,22 +227,81 @@ fn parse_csv_fields(line: &str) -> Vec<String> {
     out
 }
 
-pub fn parse_m3u(content: &str) -> Vec<String> {
-    let mut queries = Vec::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    pub query: String,
+    pub video_id: Option<String>,
+    pub title: String,
+    pub artist: String,
+    pub duration: String,
+}
+
+pub fn extract_youtube_video_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.contains("youtube.com/") && !lower.contains("youtu.be/") {
+        return None;
+    }
+    let candidate = if let Some((_, rest)) = trimmed.split_once("v=") {
+        rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect::<String>()
+    } else if let Some((_, rest)) = trimmed.split_once("youtu.be/") {
+        rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect::<String>()
+    } else {
+        return None;
+    };
+    (candidate.len() == 11).then_some(candidate)
+}
+
+pub fn parse_playlist_entries(content: &str) -> Vec<PlaylistEntry> {
+    let mut entries = Vec::new();
+    let mut seen_queries = std::collections::HashSet::new();
+    let mut seen_ids = std::collections::HashSet::new();
     let mut title_col: Option<usize> = None;
     let mut artist_col: Option<usize> = None;
+    let mut duration_col: Option<usize> = None;
+    let mut url_col: Option<usize> = None;
     let mut csv_header_seen = false;
+    let mut pending_meta: Option<(String, String, String)> = None;
     for line in content.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         if let Some(meta) = trimmed.strip_prefix("#EXTINF:") {
-            let title = meta.split_once(',').map(|(_, rest)| rest.trim()).unwrap_or("");
-            if title.len() >= 2 && !queries.iter().any(|q: &String| q.eq_ignore_ascii_case(title)) {
-                queries.push(title.to_owned());
+            if let Some((prev_title, prev_artist, prev_dur)) = pending_meta.take() {
+                let q = if prev_artist.is_empty() { prev_title.clone() } else { format!("{prev_artist} - {prev_title}") };
+                if q.len() >= 2 && seen_queries.insert(q.to_ascii_lowercase()) {
+                    entries.push(PlaylistEntry { query: q, video_id: None, title: prev_title, artist: prev_artist, duration: prev_dur });
+                }
             }
-        } else if !trimmed.starts_with('#') && !trimmed.contains("://") && trimmed.contains(',') {
+            let (secs_part, label) = meta.split_once(',').unwrap_or(("", ""));
+            let secs = secs_part.trim().parse::<u64>().unwrap_or(0);
+            let duration = if secs > 0 {
+                if secs >= 3600 { format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60) } else { format!("{}:{:02}", secs / 60, secs % 60) }
+            } else {
+                String::new()
+            };
+            let label = label.trim();
+            if label.len() >= 2 {
+                let (artist, title) = label
+                    .split_once(" - ")
+                    .map(|(a, t)| (a.trim().to_owned(), t.trim().to_owned()))
+                    .unwrap_or_else(|| (String::new(), label.to_owned()));
+                pending_meta = Some((title, artist, duration));
+            }
+        } else if let Some(vid) = extract_youtube_video_id(trimmed).filter(|_| !trimmed.contains(',')) {
+            if seen_ids.insert(vid.clone()) {
+                let (title, artist, duration) = pending_meta.take().unwrap_or_else(|| (vid.clone(), String::new(), String::new()));
+                let q = if artist.is_empty() { title.clone() } else { format!("{artist} - {title}") };
+                seen_queries.insert(q.to_ascii_lowercase());
+                entries.push(PlaylistEntry { query: q, video_id: Some(vid), title, artist, duration });
+            } else {
+                pending_meta = None;
+            }
+        } else if !trimmed.starts_with('#') && trimmed.contains(',') {
             let cols = parse_csv_fields(trimmed);
             if !csv_header_seen {
                 let t_idx = cols.iter().position(|c| {
@@ -253,23 +312,49 @@ pub fn parse_m3u(content: &str) -> Vec<String> {
                     let l = c.to_ascii_lowercase();
                     matches!(l.as_str(), "artist" | "artist name(s)" | "artist name" | "artists")
                 });
+                let d_idx = cols.iter().position(|c| {
+                    let l = c.to_ascii_lowercase();
+                    matches!(l.as_str(), "duration" | "duration (ms)" | "length")
+                });
+                let u_idx = cols.iter().position(|c| {
+                    let l = c.to_ascii_lowercase();
+                    matches!(l.as_str(), "url" | "uri" | "link" | "track uri")
+                });
                 if t_idx.is_some() {
                     title_col = t_idx;
                     artist_col = a_idx;
+                    duration_col = d_idx;
+                    url_col = u_idx;
                     csv_header_seen = true;
                     continue;
                 }
             }
-            let q = if let Some(ti) = title_col.filter(|i| csv_header_seen && *i < cols.len()) {
-                let t = &cols[ti];
-                let a = artist_col.and_then(|ai| cols.get(ai)).map(String::as_str).unwrap_or("");
-                if !a.is_empty() { format!("{a} - {t}") } else { t.clone() }
+            let (title, artist) = if let Some(ti) = title_col.filter(|i| csv_header_seen && *i < cols.len()) {
+                let t = cols[ti].trim().to_owned();
+                let a = artist_col.and_then(|ai| cols.get(ai)).map(|s| s.trim().to_owned()).unwrap_or_default();
+                (t, a)
+            } else if cols.len() >= 2 {
+                (cols[0].trim().to_owned(), cols[1].trim().to_owned())
             } else {
-                cols.iter().take(2).filter(|c| !c.is_empty()).cloned().collect::<Vec<_>>().join(" - ")
+                (cols[0].trim().to_owned(), String::new())
             };
-            let q = q.trim();
-            if q.len() >= 2 && !queries.iter().any(|existing: &String| existing.eq_ignore_ascii_case(q)) {
-                queries.push(q.to_owned());
+            let duration = duration_col.and_then(|di| cols.get(di)).map(|s| s.trim().to_owned()).unwrap_or_default();
+            let vid = url_col
+                .and_then(|ui| cols.get(ui))
+                .and_then(|u| extract_youtube_video_id(u))
+                .or_else(|| cols.iter().find_map(|c| extract_youtube_video_id(c)));
+            let q = if !artist.is_empty() && !title.is_empty() {
+                if csv_header_seen { format!("{artist} - {title}") } else { format!("{title} - {artist}") }
+            } else {
+                title.clone()
+            };
+            if let Some(id) = vid {
+                if seen_ids.insert(id.clone()) {
+                    seen_queries.insert(q.to_ascii_lowercase());
+                    entries.push(PlaylistEntry { query: q, video_id: Some(id), title, artist, duration });
+                }
+            } else if q.trim().len() >= 2 && seen_queries.insert(q.trim().to_ascii_lowercase()) {
+                entries.push(PlaylistEntry { query: q.trim().to_owned(), video_id: None, title, artist, duration });
             }
         } else if !trimmed.starts_with('#') && !trimmed.contains("://") {
             let stem = trimmed
@@ -282,15 +367,22 @@ pub fn parse_m3u(content: &str) -> Vec<String> {
                 .replace('_', " ")
                 .trim()
                 .to_owned();
-            if stem.len() >= 2 && !queries.iter().any(|q: &String| q.eq_ignore_ascii_case(&stem)) {
-                queries.push(stem);
+            if stem.len() >= 2 && seen_queries.insert(stem.to_ascii_lowercase()) {
+                entries.push(PlaylistEntry { query: stem.clone(), video_id: None, title: stem, artist: String::new(), duration: String::new() });
             }
         }
-        if queries.len() >= 60 {
-            break;
+    }
+    if let Some((prev_title, prev_artist, prev_dur)) = pending_meta.take() {
+        let q = if prev_artist.is_empty() { prev_title.clone() } else { format!("{prev_artist} - {prev_title}") };
+        if q.len() >= 2 && seen_queries.insert(q.to_ascii_lowercase()) {
+            entries.push(PlaylistEntry { query: q, video_id: None, title: prev_title, artist: prev_artist, duration: prev_dur });
         }
     }
-    queries
+    entries
+}
+
+pub fn parse_m3u(content: &str) -> Vec<String> {
+    parse_playlist_entries(content).into_iter().map(|e| e.query).collect()
 }
 
 pub enum PlaylistLinkKind {
@@ -303,8 +395,9 @@ pub enum PlaylistLinkKind {
 
 pub struct RemotePlaylist {
     pub title: String,
-    pub queries: Vec<String>,
+    pub entries: Vec<PlaylistEntry>,
     pub source_label: &'static str,
+    pub note: Option<String>,
 }
 
 fn extract_after<'a>(hay: &'a str, marker: &str, take_fn: impl Fn(char) -> bool) -> Option<String> {
@@ -349,7 +442,8 @@ pub fn parse_spotify_embed_html(html: &str) -> Option<RemotePlaylist> {
     let root: serde_json::Value = serde_json::from_str(&html[after_tag..end]).ok()?;
     let entity = root.pointer("/props/pageProps/state/data/entity")?;
     let title = entity.get("name").and_then(|v| v.as_str()).unwrap_or("Spotify Playlist").trim().to_owned();
-    let mut queries = Vec::new();
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for item in entity.get("trackList").and_then(|v| v.as_array())? {
         let name = item.get("title").and_then(|v| v.as_str()).unwrap_or("").replace('\u{00A0}', " ");
         let artist = item.get("subtitle").and_then(|v| v.as_str()).unwrap_or("").replace('\u{00A0}', " ");
@@ -358,35 +452,43 @@ pub fn parse_spotify_embed_html(html: &str) -> Option<RemotePlaylist> {
             continue;
         }
         let q = if a.is_empty() { n.to_owned() } else { format!("{a} - {n}") };
-        if !queries.contains(&q) {
-            queries.push(q);
-        }
-        if queries.len() >= 50 {
-            break;
+        if seen.insert(q.to_ascii_lowercase()) {
+            entries.push(PlaylistEntry { query: q, video_id: None, title: n.to_owned(), artist: a.to_owned(), duration: String::new() });
         }
     }
-    (!queries.is_empty()).then_some(RemotePlaylist { title, queries, source_label: "Spotify" })
+    let note = (entries.len() >= 95).then(|| "Spotify embed serves ~100 tracks max; export .csv for 400+ songs.".to_owned());
+    (!entries.is_empty()).then_some(RemotePlaylist { title, entries, source_label: "Spotify", note })
+}
+
+pub fn parse_deezer_tracks_page(raw: &str) -> (Vec<PlaylistEntry>, Option<String>) {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) else { return (Vec::new(), None) };
+    let arr = root
+        .get("data")
+        .and_then(|v| v.as_array())
+        .or_else(|| root.pointer("/tracks/data").and_then(|v| v.as_array()));
+    let mut entries = Vec::new();
+    if let Some(items) = arr {
+        for item in items {
+            let name = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let artist = item.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let q = if artist.is_empty() { name.to_owned() } else { format!("{artist} - {name}") };
+            entries.push(PlaylistEntry { query: q, video_id: None, title: name.to_owned(), artist: artist.to_owned(), duration: String::new() });
+        }
+    }
+    let next = root.get("next").and_then(|v| v.as_str()).map(str::to_owned);
+    (entries, next)
 }
 
 pub fn parse_deezer_playlist_json(raw: &str) -> Option<RemotePlaylist> {
     let root: serde_json::Value = serde_json::from_str(raw).ok()?;
     let title = root.get("title").and_then(|v| v.as_str()).unwrap_or("Deezer Playlist").trim().to_owned();
-    let mut queries = Vec::new();
-    for item in root.pointer("/tracks/data").and_then(|v| v.as_array())? {
-        let name = item.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let artist = item.pointer("/artist/name").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if name.is_empty() {
-            continue;
-        }
-        let q = if artist.is_empty() { name.to_owned() } else { format!("{artist} - {name}") };
-        if !queries.contains(&q) {
-            queries.push(q);
-        }
-        if queries.len() >= 50 {
-            break;
-        }
-    }
-    (!queries.is_empty()).then_some(RemotePlaylist { title, queries, source_label: "Deezer" })
+    let (mut entries, _) = parse_deezer_tracks_page(raw);
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| seen.insert(e.query.to_ascii_lowercase()));
+    (!entries.is_empty()).then_some(RemotePlaylist { title, entries, source_label: "Deezer", note: None })
 }
 
 pub fn parse_apple_music_html(html: &str) -> Option<RemotePlaylist> {
@@ -401,7 +503,8 @@ pub fn parse_apple_music_html(html: &str) -> Option<RemotePlaylist> {
         let Ok(root) = serde_json::from_str::<serde_json::Value>(json_str) else { continue };
         let Some(tracks) = root.get("track").and_then(|v| v.as_array()) else { continue };
         let title = root.get("name").and_then(|v| v.as_str()).unwrap_or("Apple Music Playlist").trim().to_owned();
-        let mut queries = Vec::new();
+        let mut entries = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for t in tracks {
             let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
             let by = match t.get("byArtist") {
@@ -413,15 +516,12 @@ pub fn parse_apple_music_html(html: &str) -> Option<RemotePlaylist> {
                 continue;
             }
             let q = if by.is_empty() { name.to_owned() } else { format!("{by} - {name}") };
-            if !queries.contains(&q) {
-                queries.push(q);
-            }
-            if queries.len() >= 50 {
-                break;
+            if seen.insert(q.to_ascii_lowercase()) {
+                entries.push(PlaylistEntry { query: q, video_id: None, title: name.to_owned(), artist: by.to_owned(), duration: String::new() });
             }
         }
-        if !queries.is_empty() {
-            return Some(RemotePlaylist { title, queries, source_label: "Apple Music" });
+        if !entries.is_empty() {
+            return Some(RemotePlaylist { title, entries, source_label: "Apple Music", note: None });
         }
     }
     None
@@ -432,12 +532,12 @@ fn fetch_url_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     let resp = agent
         .get(url)
         .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(14))
+        .timeout(std::time::Duration::from_secs(20))
         .call()
         .map_err(|e| format!("Failed to fetch link: {e}"))?;
     let mut buf = Vec::new();
     resp.into_reader()
-        .take(2 * 1024 * 1024)
+        .take(32 * 1024 * 1024)
         .read_to_end(&mut buf)
         .map_err(|e| format!("Failed reading link response: {e}"))?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
@@ -455,10 +555,34 @@ pub fn fetch_playlist_link(agent: &ureq::Agent, raw_url: &str) -> Result<(Playli
             Ok((kind, Some(parsed)))
         }
         PlaylistLinkKind::Deezer(id) => {
-            let raw = fetch_url_text(agent, &format!("https://api.deezer.com/playlist/{id}"))?;
-            let parsed = parse_deezer_playlist_json(&raw)
-                .ok_or_else(|| "Deezer playlist is empty or private.".to_owned())?;
-            Ok((kind, Some(parsed)))
+            let meta_raw = fetch_url_text(agent, &format!("https://api.deezer.com/playlist/{id}"))?;
+            let title = serde_json::from_str::<serde_json::Value>(&meta_raw)
+                .ok()
+                .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| "Deezer Playlist".to_owned());
+            let mut entries = Vec::new();
+            let mut seen_q = std::collections::HashSet::new();
+            let mut seen_urls = std::collections::HashSet::new();
+            let mut next_url = Some(format!("https://api.deezer.com/playlist/{id}/tracks?limit=100"));
+            while let Some(page_url) = next_url.take() {
+                if !seen_urls.insert(page_url.clone()) {
+                    break;
+                }
+                let Ok(page_raw) = fetch_url_text(agent, &page_url) else { break };
+                let (page_entries, next) = parse_deezer_tracks_page(&page_raw);
+                for entry in page_entries {
+                    if seen_q.insert(entry.query.to_ascii_lowercase()) {
+                        entries.push(entry);
+                    }
+                }
+                next_url = next;
+            }
+            if entries.is_empty() {
+                let fallback = parse_deezer_playlist_json(&meta_raw)
+                    .ok_or_else(|| "Deezer playlist is empty or private.".to_owned())?;
+                return Ok((kind, Some(fallback)));
+            }
+            Ok((kind, Some(RemotePlaylist { title, entries, source_label: "Deezer", note: None })))
         }
         PlaylistLinkKind::AppleMusic(url) => {
             let html = fetch_url_text(agent, url)?;
@@ -468,11 +592,11 @@ pub fn fetch_playlist_link(agent: &ureq::Agent, raw_url: &str) -> Result<(Playli
         }
         PlaylistLinkKind::DirectFile(url) => {
             let text = fetch_url_text(agent, url)?;
-            let queries = parse_m3u(&text);
-            if queries.is_empty() {
+            let entries = parse_playlist_entries(&text);
+            if entries.is_empty() {
                 return Err("No tracks found in that playlist URL.".to_owned());
             }
-            Ok((kind, Some(RemotePlaylist { title: "Playlist URL".to_owned(), queries, source_label: "Link" })))
+            Ok((kind, Some(RemotePlaylist { title: "Playlist URL".to_owned(), entries, source_label: "Link", note: None })))
         }
     }
 }
@@ -707,10 +831,24 @@ mod tests {
         let sp_html = r#"<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"state":{"data":{"entity":{"name":"Vibe","trackList":[{"title":"Always","subtitle":"Daniel\u00a0Caesar"}]}}}}}}</script>"#;
         let sp = parse_spotify_embed_html(sp_html).unwrap();
         assert_eq!(sp.title, "Vibe");
-        assert_eq!(sp.queries, vec!["Daniel Caesar - Always"]);
-        let dz_json = r#"{"title":"Chill","tracks":{"data":[{"title":"Snooze","artist":{"name":"SZA"}}]}}"#;
+        assert_eq!(sp.entries.iter().map(|e| e.query.as_str()).collect::<Vec<_>>(), vec!["Daniel Caesar - Always"]);
+        let dz_json = r#"{"title":"Chill","tracks":{"data":[{"title":"Snooze","artist":{"name":"SZA"}}]},"next":"https://api.deezer.com/playlist/1/tracks?index=100"}"#;
         let dz = parse_deezer_playlist_json(dz_json).unwrap();
-        assert_eq!(dz.queries, vec!["SZA - Snooze"]);
+        assert_eq!(dz.entries.iter().map(|e| e.query.as_str()).collect::<Vec<_>>(), vec!["SZA - Snooze"]);
+        let (_, dz_next) = parse_deezer_tracks_page(dz_json);
+        assert_eq!(dz_next.as_deref(), Some("https://api.deezer.com/playlist/1/tracks?index=100"));
+
+        let mut big_m3u = String::from("#EXTM3U\n");
+        for i in 0..450 {
+            big_m3u.push_str(&format!("#EXTINF:180,Artist {i} - Song {i}\nhttps://music.youtube.com/watch?v=id{:09}\n", i));
+        }
+        let parsed_big = parse_playlist_entries(&big_m3u);
+        assert_eq!(parsed_big.len(), 450);
+        assert_eq!(parsed_big[0].video_id.as_deref(), Some("id000000000"));
+        assert_eq!(parsed_big[449].video_id.as_deref(), Some("id000000449"));
+        let csv_with_url = "Title,Artist,Duration,URL\nAlways,Daniel Caesar,3:45,https://music.youtube.com/watch?v=abc12345678\n";
+        let csv_entries = parse_playlist_entries(csv_with_url);
+        assert_eq!(csv_entries[0].video_id.as_deref(), Some("abc12345678"));
     }
 
     #[test]

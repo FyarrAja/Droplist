@@ -132,55 +132,131 @@ private fun parseCsvFields(line: String): List<String> {
     return out
 }
 
-fun parseM3u(content: String): List<String> {
-    val queries = mutableListOf<String>()
-    val lines = content.lineSequence().toList()
+data class PlaylistEntry(
+    val query: String,
+    val videoId: String? = null,
+    val title: String = "",
+    val artist: String = "",
+    val duration: String = ""
+)
+
+fun extractYoutubeVideoId(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val lower = trimmed.lowercase()
+    if (!lower.contains("youtube.com/") && !lower.contains("youtu.be/")) return null
+    val after = when {
+        "v=" in trimmed -> trimmed.substringAfter("v=")
+        "youtu.be/" in trimmed -> trimmed.substringAfter("youtu.be/")
+        else -> return null
+    }
+    val id = after.takeWhile { it.isLetterOrDigit() || it == '_' || it == '-' }
+    return if (id.length == 11) id else null
+}
+
+fun parsePlaylistEntries(content: String): List<PlaylistEntry> {
+    val entries = mutableListOf<PlaylistEntry>()
+    val seenQueries = HashSet<String>()
+    val seenIds = HashSet<String>()
     var titleCol = -1
     var artistCol = -1
+    var durationCol = -1
+    var urlCol = -1
     var csvHeaderSeen = false
-    for (line in lines) {
+    var pendingMeta: Triple<String, String, String>? = null
+
+    fun flushPending() {
+        val meta = pendingMeta ?: return
+        pendingMeta = null
+        val q = if (meta.second.isNotBlank()) "${meta.second} - ${meta.first}" else meta.first
+        if (q.length >= 2 && seenQueries.add(q.lowercase())) {
+            entries.add(PlaylistEntry(query = q, title = meta.first, artist = meta.second, duration = meta.third))
+        }
+    }
+
+    for (line in content.lineSequence()) {
         val trimmed = line.trim()
         if (trimmed.isEmpty()) continue
         if (trimmed.startsWith("#EXTINF:")) {
-            val title = trimmed.substringAfter(',', "").trim()
-            if (title.length >= 2 && queries.none { it.equals(title, ignoreCase = true) }) {
-                queries.add(title)
+            flushPending()
+            val body = trimmed.removePrefix("#EXTINF:")
+            val secs = body.substringBefore(',').trim().toLongOrNull() ?: 0L
+            val dur = if (secs > 0L) {
+                if (secs >= 3600L) "%d:%02d:%02d".format(secs / 3600L, (secs % 3600L) / 60L, secs % 60L)
+                else "%d:%02d".format(secs / 60L, secs % 60L)
+            } else ""
+            val label = body.substringAfter(',', "").trim()
+            if (label.length >= 2) {
+                val (artist, title) = if (" - " in label) {
+                    label.substringBefore(" - ").trim() to label.substringAfter(" - ").trim()
+                } else {
+                    "" to label
+                }
+                pendingMeta = Triple(title, artist, dur)
             }
-        } else if (!trimmed.startsWith('#') && !trimmed.contains("://") && trimmed.contains(',')) {
+        } else if (!trimmed.contains(',') && extractYoutubeVideoId(trimmed) != null) {
+            val vid = extractYoutubeVideoId(trimmed)!!
+            if (seenIds.add(vid)) {
+                val meta = pendingMeta ?: Triple(vid, "", "")
+                pendingMeta = null
+                val q = if (meta.second.isNotBlank()) "${meta.second} - ${meta.first}" else meta.first
+                seenQueries.add(q.lowercase())
+                entries.add(PlaylistEntry(query = q, videoId = vid, title = meta.first, artist = meta.second, duration = meta.third))
+            } else {
+                pendingMeta = null
+            }
+        } else if (!trimmed.startsWith('#') && trimmed.contains(',')) {
             val cols = parseCsvFields(trimmed)
             if (!csvHeaderSeen) {
                 val low = cols.map { it.lowercase() }
                 val tIdx = low.indexOfFirst { it == "title" || it == "track name" || it == "track" || it == "song" }
                 val aIdx = low.indexOfFirst { it == "artist" || it == "artist name(s)" || it == "artist name" || it == "artists" }
+                val dIdx = low.indexOfFirst { it == "duration" || it == "duration (ms)" || it == "length" }
+                val uIdx = low.indexOfFirst { it == "url" || it == "uri" || it == "link" || it == "track uri" }
                 if (tIdx >= 0) {
                     titleCol = tIdx
                     artistCol = aIdx
+                    durationCol = dIdx
+                    urlCol = uIdx
                     csvHeaderSeen = true
                     continue
                 }
             }
-            val q = if (csvHeaderSeen && titleCol in cols.indices) {
-                val t = cols[titleCol]
-                val a = if (artistCol in cols.indices) cols[artistCol] else ""
-                if (a.isNotBlank()) "$a - $t" else t
-            } else {
-                cols.take(2).filter { it.isNotBlank() }.joinToString(" - ")
+            val title = if (csvHeaderSeen && titleCol in cols.indices) cols[titleCol].trim() else cols.getOrNull(0)?.trim().orEmpty()
+            val artist = if (csvHeaderSeen && artistCol in cols.indices) cols[artistCol].trim() else cols.getOrNull(1)?.trim().orEmpty()
+            val dur = if (csvHeaderSeen && durationCol in cols.indices) cols[durationCol].trim() else ""
+            val vid = (if (csvHeaderSeen && urlCol in cols.indices) extractYoutubeVideoId(cols[urlCol]) else null)
+                ?: cols.firstNotNullOfOrNull { extractYoutubeVideoId(it) }
+            val q = when {
+                artist.isNotBlank() && title.isNotBlank() -> if (csvHeaderSeen) "$artist - $title" else "$title - $artist"
+                title.isNotBlank() -> title
+                else -> artist
             }.trim()
-            if (q.length >= 2 && queries.none { it.equals(q, ignoreCase = true) }) {
-                queries.add(q)
+            if (vid != null) {
+                if (seenIds.add(vid)) {
+                    seenQueries.add(q.lowercase())
+                    entries.add(PlaylistEntry(query = q, videoId = vid, title = title.ifBlank { vid }, artist = artist, duration = dur))
+                }
+            } else if (q.length >= 2 && seenQueries.add(q.lowercase())) {
+                entries.add(PlaylistEntry(query = q, title = title, artist = artist, duration = dur))
             }
         } else if (!trimmed.startsWith('#') && !trimmed.contains("://")) {
+            flushPending()
             val stem = trimmed
                 .substringAfterLast('/')
                 .substringAfterLast('\\')
                 .substringBeforeLast('.')
                 .replace('_', ' ')
                 .trim()
-            if (stem.length >= 2 && queries.none { it.equals(stem, ignoreCase = true) }) {
-                queries.add(stem)
+            if (stem.length >= 2 && seenQueries.add(stem.lowercase())) {
+                entries.add(PlaylistEntry(query = stem, title = stem))
             }
+        } else if (!trimmed.startsWith('#')) {
+            flushPending()
         }
-        if (queries.size >= 60) break
     }
-    return queries.take(60)
+    flushPending()
+    return entries
 }
+
+fun parseM3u(content: String): List<String> = parsePlaylistEntries(content).map { it.query }
