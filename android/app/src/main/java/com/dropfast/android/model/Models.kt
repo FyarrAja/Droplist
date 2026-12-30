@@ -234,6 +234,7 @@ data class PersistedLibrary(
     val autoRadio: Boolean = true,
     val quizBestScore: Int = 0,
     val quizTotalPoints: Int = 0,
+    val supportAdsWatched: Int = 0,
     val relayUrl: String = "https://dropfast-relay.rscripts-discord-analytics.workers.dev",
     val listenName: String = "",
     val accountName: String = "",

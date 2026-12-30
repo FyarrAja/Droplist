@@ -352,6 +352,11 @@ class DropfastStore(context: Context) {
         )
     }
 
+    fun recordSupportAdWatched() {
+        val cur = _state.value
+        commit(cur.copy(supportAdsWatched = cur.supportAdsWatched + 1))
+    }
+
     fun setListenPrefs(relayUrl: String, displayName: String) {
         commit(_state.value.copy(relayUrl = relayUrl.trim(), listenName = displayName.trim()))
     }

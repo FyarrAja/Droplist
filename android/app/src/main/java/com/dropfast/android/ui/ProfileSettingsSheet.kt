@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.SurroundSound
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -97,9 +98,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Fix stack reaksi di Dengar Bareng: 1 member kini hanya bisa memberi 1 reaksi aktif per ikon (ketuk lagi untuk batal/toggle) di Relay, Desktop, dan Android",
-    "Tampilan reaksi unik per member dengan sorotan aksen untuk reaksi milik sendiri",
-    "Tanpa limit playlist sync/impor/ekspor tetap aktif dari v1.1.15"
+    "Rewarded Support Ad opsional di tab Akun: tonton 1 iklan singkat secara sukarela untuk mendukung Dropfast (memakai Google Test ID sampai Ad Unit ID asli dimasukkan)",
+    "Fix stack reaksi di Dengar Bareng tetap aktif (1 reaksi aktif per member per ikon)",
+    "Tanpa limit playlist sync/impor/ekspor tetap aktif"
 )
 
 @Composable
@@ -161,7 +162,11 @@ fun ProfileSettingsSheet(
     updateSubtitle: String = "Versi terpasang v${BuildConfig.VERSION_NAME}",
     onCheckUpdates: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
-    onOpenReleases: () -> Unit = {}
+    onOpenReleases: () -> Unit = {},
+    supportAdReady: Boolean = false,
+    supportAdLoading: Boolean = false,
+    supportAdStatus: String = "Tonton 1 iklan singkat secara sukarela untuk mendukung Dropfast",
+    onWatchSupportAd: () -> Unit = {}
 ) {
     val signedIn = library.cookieHeader.isNotBlank()
     val displayName = library.accountName.ifBlank { if (signedIn) "Akun YouTube Music" else "Mode Guest" }
@@ -556,6 +561,35 @@ fun ProfileSettingsSheet(
                                             onClick = onOpenLogin
                                         )
                                     }
+                                }
+                            }
+                            item {
+                                GlassGroup {
+                                    SettingsActionRow(
+                                        icon = Icons.Rounded.VolunteerActivism,
+                                        title = if (library.supportAdsWatched > 0) "Dukung Dropfast (${library.supportAdsWatched}×)" else "Dukung Dropfast",
+                                        subtitle = supportAdStatus,
+                                        trailing = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(if (supportAdReady) DropfastColors.Accent else Color(0x1EFFFFFF))
+                                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        supportAdLoading -> "Memuat"
+                                                        supportAdReady -> "Tonton"
+                                                        else -> "Muat"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (supportAdReady) DropfastColors.OnAccent else DropfastColors.Text,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        },
+                                        onClick = onWatchSupportAd
+                                    )
                                 }
                             }
                         }

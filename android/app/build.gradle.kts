@@ -13,8 +13,16 @@ android {
         applicationId = "com.dropfast.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.1.16"
+        versionCode = 18
+        versionName = "1.1.17"
+        manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-6464356530138618~1646314920"
+        val customRewardedUnit = (project.findProperty("DROPFAST_REWARDED_UNIT_ID") as? String)?.trim().orEmpty()
+        buildConfigField(
+            "String",
+            "ADMOB_REWARDED_UNIT_ID",
+            if (customRewardedUnit.isNotEmpty()) "\"$customRewardedUnit\"" else "\"ca-app-pub-3940256099942544/5224354917\""
+        )
+        buildConfigField("boolean", "ADMOB_USING_TEST_UNIT", if (customRewardedUnit.isNotEmpty()) "false" else "true")
 
         vectorDrawables {
             useSupportLibrary = true
@@ -82,6 +90,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.guava:guava:33.3.1-android")
     implementation("dev.chrisbanes.haze:haze:1.3.1")
+    implementation("com.google.android.gms:play-services-ads:23.6.0")
 
     testImplementation("junit:junit:4.13.2")
 }

@@ -109,6 +109,7 @@ import com.dropfast.android.data.PlaylistLinkKind
 import com.dropfast.android.data.PlaylistLinkSync
 import com.dropfast.android.data.ReleaseUpdate
 import com.dropfast.android.data.RoomState
+import com.dropfast.android.data.SupportAdManager
 import com.dropfast.android.data.UpdateChecker
 import com.dropfast.android.data.exportBackupJson
 import com.dropfast.android.data.exportCsv
@@ -1170,6 +1171,7 @@ fun DropfastRoot(
             enter = fadeIn(tween(200)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.94f),
             exit = fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.95f)
         ) {
+            val adState by SupportAdManager.state.collectAsState()
             ProfileSettingsSheet(
                 library = library,
                 sleepMinutesLeft = sleepMinutesLeft,
@@ -1306,6 +1308,19 @@ fun DropfastRoot(
                                 android.net.Uri.parse("https://github.com/FyarrAja/Droplist/releases")
                             )
                         )
+                    }
+                },
+                supportAdReady = adState.ready,
+                supportAdLoading = adState.loading,
+                supportAdStatus = adState.status,
+                onWatchSupportAd = {
+                    val activity = ctx as? android.app.Activity
+                    if (activity != null) {
+                        SupportAdManager.show(activity) {
+                            store.recordSupportAdWatched()
+                        }
+                    } else {
+                        SupportAdManager.preload(ctx)
                     }
                 }
             )

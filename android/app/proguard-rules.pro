@@ -12,7 +12,7 @@
 -keep class com.dropfast.android.audio.DropfastPlaybackService { *; }
 -keep class com.dropfast.android.audio.DropfastDspProcessor { *; }
 
-# Keep Media3 / OkHttp / Coil / Haze reflection targets safe.
+# Keep Media3 / OkHttp / Coil / Haze / AdMob reflection targets safe.
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
@@ -20,3 +20,5 @@
 -dontwarn org.bouncycastle.**
 -dontwarn androidx.media3.**
 -keepclassmembers class * extends androidx.media3.common.AudioProcessor { *; }
+-keep class com.google.android.gms.ads.** { *; }
+-dontwarn com.google.android.gms.ads.**
