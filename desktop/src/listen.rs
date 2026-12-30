@@ -118,13 +118,8 @@ pub struct ListenSession {
 }
 
 impl ListenSession {
-    pub fn new(server_url: String, display_name: String) -> Self {
-        let trimmed = server_url.trim();
-        let initial_url = if trimmed.is_empty() || trimmed == "http://127.0.0.1:8787" {
-            DEFAULT_RELAY_URL.to_owned()
-        } else {
-            trimmed.to_owned()
-        };
+    pub fn new(_server_url: String, display_name: String) -> Self {
+        let initial_url = DEFAULT_RELAY_URL.to_owned();
         Self {
             server_url: initial_url,
             lan_url: None,

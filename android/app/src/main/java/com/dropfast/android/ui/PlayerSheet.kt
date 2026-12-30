@@ -131,6 +131,7 @@ import com.dropfast.android.audio.PlaybackUiState
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.model.EQ_BAND_LABELS
 import com.dropfast.android.model.EqPreset
+import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
@@ -171,6 +172,8 @@ class PlayerSheetActions(
     val onMixBlendChange: (Float) -> Unit = {},
     val onSetTransitionMode: (TransitionMode) -> Unit = {},
     val onSetAutomixSecs: (Int) -> Unit = {},
+    val onSetLyricStyle: (LyricStyle) -> Unit = {},
+    val onOpenSleepClock: () -> Unit = {},
     val onSetNormalize: (Boolean) -> Unit,
     val onSetSleepTimer: (Int?) -> Unit
 )
@@ -395,7 +398,13 @@ private fun PlayerLandscapeBody(
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) { t ->
                 when (t) {
-                    1 -> LyricsPanel(playback = playback, vibe = activeVibe, onSeek = actions.onSeek)
+                    1 -> LyricsPanel(
+                        playback = playback,
+                        vibe = activeVibe,
+                        lyricStyle = library.lyricStyle,
+                        onSetLyricStyle = actions.onSetLyricStyle,
+                        onSeek = actions.onSeek
+                    )
                     2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
                     else -> EqPanel(
                         library = library,
@@ -502,7 +511,13 @@ private fun PlayerPortraitBody(
         ) { m ->
             when (m) {
                 0 -> CoverPanel(track = track, error = playback.error)
-                1 -> LyricsPanel(playback = playback, vibe = activeVibe, onSeek = actions.onSeek)
+                1 -> LyricsPanel(
+                    playback = playback,
+                    vibe = activeVibe,
+                    lyricStyle = library.lyricStyle,
+                    onSetLyricStyle = actions.onSetLyricStyle,
+                    onSeek = actions.onSeek
+                )
                 2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
                 else -> EqPanel(
                     library = library,
@@ -721,12 +736,38 @@ private fun CoverPanel(track: TrackItem, error: String?) {
 private fun LyricsPanel(
     playback: PlaybackUiState,
     vibe: SongVibe,
+    lyricStyle: LyricStyle,
+    onSetLyricStyle: (LyricStyle) -> Unit,
     onSeek: (Long) -> Unit
 ) {
     val lyrics = playback.lyrics
     val listState = rememberLazyListState()
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LyricStyle.entries.forEach { st ->
+                val active = lyricStyle == st
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (active) DropfastColors.Accent else Color(0x1CFFFFFF))
+                        .border(0.7.dp, if (active) DropfastColors.Accent else Color(0x2EFFFFFF), CircleShape)
+                        .clickable { onSetLyricStyle(st) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        st.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (active) DropfastColors.OnAccent else Color.White,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
 
         if (playback.lyricsLoading) {
             Column(
@@ -859,7 +900,7 @@ private fun LyricsPanel(
                             }
                         } else Modifier
                         Box(modifier = seekMod.clip(RoundedCornerShape(10.dp))) {
-                            if (isActive) {
+                            if (isActive && lyricStyle == LyricStyle.KINETIC) {
                                 KineticActiveLyric(
                                     text = line.text,
                                     lineIndex = idx,
@@ -868,14 +909,26 @@ private fun LyricsPanel(
                                     lineDurMs = lineDurMs,
                                     posMs = quantizedPosMs
                                 )
+                            } else if (isActive && lyricStyle == LyricStyle.SPLIT) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = line.text,
+                                        fontFamily = DisplayFont,
+                                        fontSize = 30.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = DropfastColors.Accent,
+                                        lineHeight = 33.sp
+                                    )
+                                    Box(Modifier.fillMaxWidth(0.32f).height(2.dp).clip(CircleShape).background(DropfastColors.Accent.copy(alpha = 0.65f)))
+                                }
                             } else {
                                 Text(
                                     text = line.text,
                                     fontFamily = OnestFont,
-                                    fontSize = if (!lyrics.synced) 18.sp else 16.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color.White,
-                                    lineHeight = 22.sp
+                                    fontSize = if (!lyrics.synced) 18.sp else if (isActive) 22.sp else 16.sp,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isActive) DropfastColors.Accent else Color.White,
+                                    lineHeight = if (isActive) 27.sp else 22.sp
                                 )
                             }
                         }
@@ -1100,11 +1153,27 @@ private fun EqPanel(
                     }
                     DropfastSwitch(checked = library.normalizeVolume, onCheckedChange = actions.onSetNormalize)
                 }
-                Text(
-                    text = if (sleepMinutesLeft != null) "Sleep Timer ($sleepMinutesLeft menit lagi)" else "Sleep Timer",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = DropfastColors.Muted
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (sleepMinutesLeft != null) "Sleep Timer ($sleepMinutesLeft menit lagi)" else "Sleep Timer",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DropfastColors.Muted
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x22FFFFFF))
+                            .border(0.7.dp, Color(0x36FFFFFF), CircleShape)
+                            .clickable { actions.onOpenSleepClock() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("Buka Jam Tidur", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    }
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SLEEP_OPTIONS.forEach { (mins, label) ->
                         val active = (mins == null && sleepMinutesLeft == null) || (mins != null && sleepMinutesLeft == mins)

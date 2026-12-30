@@ -146,6 +146,26 @@ enum class SoundStyle(
 }
 
 @Serializable
+enum class AccentTheme(val label: String, val colorHex: Long) {
+    PEARL("Pearl", 0xFFEEEEF0L),
+    COVER("Cover", 0xFFC8D4FFL),
+    OCEAN("Ocean", 0xFF5BA8F7L),
+    EMERALD("Emerald", 0xFF52C992L),
+    AMBER("Amber", 0xFFF0BA58L),
+    ROSE("Rose", 0xFFEC7BA2L),
+    VIOLET("Violet", 0xFFB38BFFL),
+    CORAL("Coral", 0xFFF2846EL),
+    SKY("Sky", 0xFF66D2E6L)
+}
+
+@Serializable
+enum class LyricStyle(val label: String) {
+    STACKED("Stacked"),
+    KINETIC("Kinetic"),
+    SPLIT("Split")
+}
+
+@Serializable
 enum class TransitionMode(val label: String, val defaultSecs: Int) {
     SMOOTH("Halus", 6),
     CLUB("Klub", 4),
@@ -181,6 +201,10 @@ data class PersistedLibrary(
     val soundBypass: Boolean = false,
     val transitionMode: TransitionMode = TransitionMode.SMOOTH,
     val automixSecs: Int = 6,
+    val accentTheme: AccentTheme = AccentTheme.PEARL,
+    val lyricStyle: LyricStyle = LyricStyle.KINETIC,
+    val blockAiMusic: Boolean = true,
+    val stopOnClose: Boolean = false,
     val normalizeVolume: Boolean = true,
     val preferHighQuality: Boolean = true,
     val autoRadio: Boolean = true,

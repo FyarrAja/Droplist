@@ -203,6 +203,14 @@ class DropfastPlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val exo = player
+        val stopWhenClosed = (application as? DropfastApp)?.store?.state?.value?.stopOnClose == true
+        if (stopWhenClosed) {
+            exo?.pause()
+            exo?.stop()
+            stopDeckB()
+            stopSelf()
+            return
+        }
         if (exo == null || !exo.playWhenReady || exo.mediaItemCount == 0) {
             stopSelf()
         }

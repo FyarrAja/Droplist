@@ -84,7 +84,9 @@ import com.dropfast.android.audio.MixUiState
 import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.BuildConfig
 import com.dropfast.android.data.ReleaseUpdate
+import com.dropfast.android.model.AccentTheme
 import com.dropfast.android.model.EqPreset
+import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
@@ -95,9 +97,10 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Mix & EQ Studio terpadu: slider sentuh (bukan knob putar), Mix 2 lagu A ke B dengan dual-player crossfade nyata, dan mode transisi Halus/Klub/Lo-Fi/Cepat",
-    "Equalizer 7-Band interaktif dengan kurva langsung, fader -9 s/d +9 dB, preset Custom, Reset, dan tombol A/B Asli",
-    "Smart Shuffle & Radio: filter bahasa/varian & rank-weighted agar tidak lompat ke lagu beda genre (misal Best Friend ke lagu acak)"
+    "Paritas penuh Desktop & Android: 9 tema warna aksen, Jam Tidur fullscreen kaca, dan 3 gaya lirik (Stacked, Kinetic, Split)",
+    "Backup & Restore JSON, Impor Playlist .m3u/.m3u8 (lewat file picker aman Android), dan tombol Blokir Lagu AI",
+    "Toggle baru 'Hentikan Saat Ditutup' di Sistem agar musik otomatis berhenti saat aplikasi di-close dari Recent Apps",
+    "Desktop ikut menghapus tombol Relay URL manual agar kedua aplikasi sama-sama terkunci aman ke relay Cloudflare HTTPS"
 )
 
 @Composable
@@ -108,10 +111,19 @@ fun ProfileSettingsSheet(
     currentTrack: TrackItem? = null,
     mixState: MixUiState = MixUiState(),
     mixCandidates: List<TrackItem> = emptyList(),
+    backupStatus: String = "Ekspor atau pulihkan lagu favorit, riwayat, dan setelan suara dalam JSON.",
     onDismiss: () -> Unit,
     onOpenLogin: () -> Unit,
     onLogout: () -> Unit,
     onOpenWallpaper: () -> Unit,
+    onOpenSleepClock: () -> Unit = {},
+    onSetAccentTheme: (AccentTheme) -> Unit = {},
+    onSetLyricStyle: (LyricStyle) -> Unit = {},
+    onSetBlockAiMusic: (Boolean) -> Unit = {},
+    onSetStopOnClose: (Boolean) -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onImportM3u: () -> Unit = {},
     onSetEqPreset: (EqPreset) -> Unit,
     onSetCustomBand: (Int, Float) -> Unit = { _, _ -> },
     onSetBassBoost: (Boolean, Int) -> Unit,
@@ -382,6 +394,43 @@ fun ProfileSettingsSheet(
                                             listOf("ID", "US").forEach { code -> SegPill(code, library.homeRegion == code) { onSetRegion(code) } }
                                         }
                                     }
+                                    GroupDivider()
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Warna Aksen (${library.accentTheme.label})", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            AccentTheme.entries.forEach { t ->
+                                                val active = library.accentTheme == t
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(t.colorHex))
+                                                        .border(if (active) 2.5.dp else 0.8.dp, if (active) Color.White else Color(0x40FFFFFF), CircleShape)
+                                                        .clickable { onSetAccentTheme(t) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    GroupDivider()
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Gaya Lirik", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            LyricStyle.entries.forEach { st ->
+                                                ChipChoice(st.label, library.lyricStyle == st, Modifier.weight(1f)) { onSetLyricStyle(st) }
+                                            }
+                                        }
+                                    }
+                                    GroupDivider()
+                                    SettingsActionRow(
+                                        icon = Icons.Rounded.Bedtime,
+                                        title = "Jam Tidur (Sleep Clock)",
+                                        subtitle = "Tampilkan jam kaca fullscreen saat mendengarkan lagu",
+                                        trailing = { Icon(Icons.Rounded.ChevronRight, null, tint = DropfastColors.Faint) },
+                                        onClick = onOpenSleepClock
+                                    )
                                 }
                             }
                         }
@@ -389,6 +438,10 @@ fun ProfileSettingsSheet(
                             item {
                                 GlassGroup {
                                     SettingsSwitchRow(Icons.AutoMirrored.Rounded.QueueMusic, "Auto Radio Antrean", "Tambah lagu serupa otomatis saat antrean hampir habis", library.autoRadio, onSetAutoRadio)
+                                    GroupDivider()
+                                    SettingsSwitchRow(Icons.Rounded.DeleteOutline, "Blokir Lagu AI", "Saring lagu buatan AI dari Beranda & Radio otomatis", library.blockAiMusic, onSetBlockAiMusic)
+                                    GroupDivider()
+                                    SettingsSwitchRow(Icons.Rounded.Close, "Hentikan Saat Ditutup", "Berhenti otomatis saat aplikasi di-close dari Recent Apps", library.stopOnClose, onSetStopOnClose)
                                     GroupDivider()
                                     SettingsActionRow(
                                         icon = Icons.Rounded.History,
@@ -424,6 +477,16 @@ fun ProfileSettingsSheet(
                                         trailing = { Text("Bersihkan", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted) },
                                         onClick = onClearStreamCache
                                     )
+                                    GroupDivider()
+                                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Backup & Impor Playlist", style = MaterialTheme.typography.bodyMedium, color = DropfastColors.Text)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            ChipChoice("Ekspor JSON", true, Modifier.weight(1f), onExportBackup)
+                                            ChipChoice("Restore JSON", false, Modifier.weight(1f), onImportBackup)
+                                            ChipChoice("Impor M3U", false, Modifier.weight(1f), onImportM3u)
+                                        }
+                                        Text(backupStatus, style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
+                                    }
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 Text(

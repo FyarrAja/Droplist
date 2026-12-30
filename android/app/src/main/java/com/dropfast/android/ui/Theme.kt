@@ -4,6 +4,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -11,6 +14,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.dropfast.android.R
+import com.dropfast.android.model.AccentTheme
 
 object DropfastColors {
     // Exact Dropfast desktop palette (tubefast/src/ui.rs)
@@ -30,10 +34,15 @@ object DropfastColors {
     val Text = Color(0xFFF5F2EE)
     val Muted = Color(0xD4D2D2D4)
     val Faint = Color(0xB2B2B2B4)
-    val Accent = Color(0xFFEEEEF0)
+    var Accent by mutableStateOf(Color(0xFFEEEEF0))
+        private set
     val OnAccent = Color(0xFF121214)
     val LiveGreen = Color(0xFF4EC286) // Reserved strictly for active online/connected indicators
     val WarnAmber = Color(0xFFE8B949)
+
+    fun applyAccent(theme: AccentTheme) {
+        Accent = Color(theme.colorHex)
+    }
 }
 
 val DisplayFont = FontFamily(

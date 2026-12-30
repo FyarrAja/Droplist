@@ -1,5 +1,6 @@
-- Unified Mix & EQ Studio inspired by Auvalys: replaced rotary knobs with touch- and mouse-friendly horizontal sliders and added a Mix 2 Songs (Deck A to Deck B) transition deck with Smooth, Club, Lo-fi, and Quick modes
-- Interactive 7-band Graphic Equalizer with a live draggable Bezier curve (-9 dB to +9 dB), Custom preset support, and instant Reset
-- Smart Genre & Language Radio and Weighted Shuffle: filters out unwanted remix/karaoke/regional drift and groups matching language/vibe tracks ahead of unrelated songs (preventing abrupt jumps like Best Friend to mismatched tracks)
-- Android v1.1.5 adds a real lazy dual-player equal-power crossfade engine (Deck A to Deck B) and unifies the Mix & EQ Studio inside both the Now Playing EQ tab and Profile Audio settings
-- Android v1.1.4 fixes squeezed Refresh/Leave buttons (42dp circular targets on their own row) and removes the manual Relay button so connections stay locked to HTTPS
+- Full feature parity across Dropfast Desktop and Android:
+  - Added 9 Accent Theme swatches (Pearl, Cover, Ocean, Emerald, Amber, Rose, Violet, Coral, Sky) to Android with live UI tinting
+  - Added fullscreen frosted-glass Sleep Clock (Jam Tidur) and 3 Lyric Display Styles (Stacked, Kinetic, Split) to Android
+  - Added JSON Backup/Restore, M3U/M3U8 Playlist Import (SAF file picker), Block AI-generated songs toggle, and Stop playback on close toggle to Android
+  - Removed the manual Relay URL button on Desktop to match Android: both apps are now locked cleanly to the encrypted Cloudflare Workers HTTPS relay
+  - Cleaned up unused rotary knob helper code on Desktop

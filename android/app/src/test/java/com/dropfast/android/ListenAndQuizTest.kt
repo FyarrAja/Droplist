@@ -5,8 +5,14 @@ import com.dropfast.android.data.LanguageBucket
 import com.dropfast.android.data.ListenRelayClient
 import com.dropfast.android.data.RoomTrack
 import com.dropfast.android.data.detectLanguageBucket
+import com.dropfast.android.data.exportBackupJson
+import com.dropfast.android.data.importBackupJson
+import com.dropfast.android.data.parseM3u
 import com.dropfast.android.data.smartOrderRadio
 import com.dropfast.android.data.smartShuffleUpcoming
+import com.dropfast.android.model.AccentTheme
+import com.dropfast.android.model.LyricStyle
+import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.ui.buildQuizRound
@@ -79,5 +85,27 @@ class ListenAndQuizTest {
         val idxIndo = shuffled.indexOfFirst { it.videoId == "indo1" }
         val idxEng = shuffled.indexOfLast { it.videoId in setOf("lie", "alw", "smh", "cd") }
         assertTrue(idxEng < idxIndo)
+    }
+
+    @Test
+    fun backupM3uAndParityEnumsWork() {
+        assertEquals(9, AccentTheme.entries.size)
+        assertEquals(3, LyricStyle.entries.size)
+        val lib = PersistedLibrary(
+            liked = listOf(TrackItem(title = "Always", artist = "Daniel Caesar", videoId = "alw")),
+            accentTheme = AccentTheme.OCEAN,
+            lyricStyle = LyricStyle.SPLIT,
+            soundFilter = 0.65f,
+            blockAiMusic = false
+        )
+        val json = exportBackupJson(lib)
+        val restored = importBackupJson(json).getOrThrow()
+        assertEquals(AccentTheme.OCEAN, restored.accentTheme)
+        assertEquals(LyricStyle.SPLIT, restored.lyricStyle)
+        assertEquals(false, restored.blockAiMusic)
+        assertEquals(1, restored.liked.size)
+        val m3u = "#EXTM3U\n#EXTINF:200,Daniel Caesar - Always\nhttps://example.com/1\nC:/music/Rex_Best_Friend.mp3\n"
+        val parsed = parseM3u(m3u)
+        assertEquals(listOf("Daniel Caesar - Always", "Rex Best Friend"), parsed)
     }
 }

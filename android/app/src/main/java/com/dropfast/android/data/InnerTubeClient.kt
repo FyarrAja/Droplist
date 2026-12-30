@@ -138,7 +138,7 @@ class InnerTubeClient(private val store: DropfastStore) {
                                     put("params", "EgWKAQIIAWoKEAkQBRAKEAMQBA==")
                                 })
                                 parseSections(resp).flatMap { it.items }
-                                    .filter { it.isSong && !isLikelyAiSong(it) }
+                                    .filter { it.isSong && (!store.state.value.blockAiMusic || !isLikelyAiSong(it)) }
                                     .distinctBy { it.videoId }
                                     .take(take)
                             }.getOrDefault(emptyList())
@@ -159,8 +159,9 @@ class InnerTubeClient(private val store: DropfastStore) {
             }
             runCatching {
                 val homeResp = musicPost("browse", buildJsonObject { put("browseId", "FEmusic_home") })
+                val blockAi = store.state.value.blockAiMusic
                 val filtered = parseSections(homeResp).mapNotNull { sec ->
-                    val kept = sec.items.filterNot { isLikelyAiSong(it) || isRegionalHomeSkip(it) }
+                    val kept = sec.items.filterNot { (blockAi && isLikelyAiSong(it)) || isRegionalHomeSkip(it) }
                     if (kept.isEmpty()) null else sec.copy(items = kept)
                 }
                 sections.addAll(filtered)
@@ -168,8 +169,9 @@ class InnerTubeClient(private val store: DropfastStore) {
             if (sections.size < 2) {
                 runCatching {
                     val expResp = musicPost("browse", buildJsonObject { put("browseId", "FEmusic_explore") })
+                    val blockAi = store.state.value.blockAiMusic
                     val filtered = parseSections(expResp).mapNotNull { sec ->
-                        val kept = sec.items.filterNot { isLikelyAiSong(it) || isRegionalHomeSkip(it) }
+                        val kept = sec.items.filterNot { (blockAi && isLikelyAiSong(it)) || isRegionalHomeSkip(it) }
                         if (kept.isEmpty()) null else sec.copy(items = kept)
                     }
                     sections.addAll(filtered)
@@ -495,8 +497,9 @@ class InnerTubeClient(private val store: DropfastStore) {
                     put("isAudioOnly", true)
                 }
             )
+            val blockAi = store.state.value.blockAiMusic
             val raw = parseSections(resp).flatMap { it.items }
-                .filter { it.isSong && !isLikelyAiSong(it) && (allowRegional || !isRegionalHomeSkip(it)) }
+                .filter { it.isSong && (!blockAi || !isLikelyAiSong(it)) && (allowRegional || !isRegionalHomeSkip(it)) }
                 .distinctBy { it.videoId }
             smartOrderRadio(seed, raw, maxCount = 22)
         }

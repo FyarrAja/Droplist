@@ -4324,98 +4324,6 @@ fn filter_readout(open: f32) -> String {
     }
 }
 
-fn dj_knob(
-    ui: &mut Ui,
-    rect: Rect,
-    id: Id,
-    title: &str,
-    readout: &str,
-    value: f32,
-    min: f32,
-    max: f32,
-    default_val: f32,
-    accent: Color32,
-    dial_d: f32,
-) -> Option<f32> {
-    let resp = ui.interact(rect, id, Sense::click_and_drag());
-    let hov = hover_of(ui, &resp);
-    let dragging = resp.dragged();
-    let center = pos2(rect.center().x, rect.top() + dial_d * 0.5 + 8.0);
-    let r = dial_d * 0.5;
-    let norm = ((value - min) / (max - min).max(0.0001)).clamp(0.0, 1.0);
-    let start_a = std::f32::consts::FRAC_PI_4 * 3.0;
-    let sweep = std::f32::consts::PI * 1.5;
-    let end_a = start_a + sweep * norm;
-
-    let painter = ui.painter();
-    let track_r = r + 5.0;
-    let steps = 28usize;
-    let track_pts: Vec<Pos2> = (0..=steps)
-        .map(|i| {
-            let a = start_a + sweep * (i as f32 / steps as f32);
-            pos2(center.x + a.cos() * track_r, center.y + a.sin() * track_r)
-        })
-        .collect();
-    painter.add(Shape::line(track_pts, Stroke::new(3.2_f32, veil(0.16))));
-    let active_steps = ((steps as f32 * norm).round() as usize).max(1);
-    if norm > 0.005 {
-        let active_pts: Vec<Pos2> = (0..=active_steps)
-            .map(|i| {
-                let a = start_a + sweep * norm * (i as f32 / active_steps as f32);
-                pos2(center.x + a.cos() * track_r, center.y + a.sin() * track_r)
-            })
-            .collect();
-        painter.add(Shape::line(active_pts, Stroke::new(3.4_f32, accent)));
-    }
-    painter.circle(
-        center,
-        r,
-        glass(255, 255, 255, (14.0 + 14.0 * hov + if dragging { 10.0 } else { 0.0 }) as u8),
-        Stroke::new(1.2_f32, if dragging { accent } else { veil(0.20 + 0.12 * hov) }),
-    );
-    painter.circle_filled(center, r * 0.72, glass(16, 17, 23, 196));
-    let nx = center.x + end_a.cos() * (r * 0.62);
-    let ny = center.y + end_a.sin() * (r * 0.62);
-    painter.line_segment(
-        [pos2(center.x + end_a.cos() * (r * 0.22), center.y + end_a.sin() * (r * 0.22)), pos2(nx, ny)],
-        Stroke::new(2.2_f32, if dragging { accent } else { TEXT }),
-    );
-    painter.circle_filled(pos2(nx, ny), 2.4, accent);
-    painter.text(
-        pos2(center.x, center.y + r + 15.0),
-        Align2::CENTER_CENTER,
-        readout,
-        bold(11.0),
-        if dragging || hov > 0.1 { accent } else { TEXT },
-    );
-    painter.text(
-        pos2(center.x, center.y + r + 29.0),
-        Align2::CENTER_CENTER,
-        title,
-        sans(9.5),
-        FAINT,
-    );
-    let resp = resp.on_hover_text(format!("{title}: drag up/down, scroll, double-click to reset"));
-    if resp.double_clicked() {
-        return Some(default_val);
-    }
-    if dragging {
-        let dy = -resp.drag_delta().y;
-        if dy.abs() > 0.05 {
-            let next = (value + (dy / 140.0) * (max - min)).clamp(min, max);
-            return Some(next);
-        }
-    }
-    if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll.abs() > 1.0 {
-            let next = (value + scroll.signum() * 0.03 * (max - min)).clamp(min, max);
-            return Some(next);
-        }
-    }
-    None
-}
-
 fn dj_pad(ui: &mut Ui, rect: Rect, id: Id, text: &str, active: bool, accent: Color32) -> bool {
     let resp = ui.interact(rect, id, Sense::click());
     let hov = hover_of(ui, &resp);
@@ -11691,35 +11599,12 @@ fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
                             let st = if name_edit.has_focus() { accent.gamma_multiply(0.6) } else { veil(0.14) };
                             ui.painter().set(bg, RectShape::new(name_edit.rect, 10.0, veil(0.06), Stroke::new(1.0_f32, st), StrokeKind::Inside));
                             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                let (ar, aresp) = ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click());
-                                let hv = hover_of(ui, &aresp);
-                                let on = app.listen.show_advanced;
-                                ui.painter().rect(ar, 15.0, veil(if on { 0.14 } else { 0.05 + 0.06 * hv }), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
-                                ui.painter().text(pos2(ar.left() + 14.0, ar.center().y), Align2::CENTER_CENTER, icon::SLIDERS_HORIZONTAL, glyph(12.5), if on { accent } else { MUTED });
-                                ui.painter().text(pos2(ar.left() + 28.0, ar.center().y), Align2::LEFT_CENTER, "Relay URL", medium(12.0), if on { TEXT } else { MUTED });
-                                ui.painter().text(pos2(ar.right() - 14.0, ar.center().y), Align2::CENTER_CENTER, if on { icon::CARET_DOWN } else { icon::CARET_RIGHT }, glyph(11.0), FAINT);
-                                if aresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                    app.listen.show_advanced = !app.listen.show_advanced;
-                                }
+                                let (ar, _) = ui.allocate_exact_size(vec2(146.0, 28.0), Sense::hover());
+                                ui.painter().rect(ar, 14.0, veil(0.06), Stroke::new(1.0_f32, rgb(0x4EC286).gamma_multiply(0.32)), StrokeKind::Inside);
+                                ui.painter().text(pos2(ar.left() + 15.0, ar.center().y), Align2::CENTER_CENTER, icon::LOCK_KEY, glyph(12.5), rgb(0x4EC286));
+                                ui.painter().text(pos2(ar.left() + 28.0, ar.center().y), Align2::LEFT_CENTER, "Secure HTTPS relay", medium(11.5), MUTED);
                             });
                         });
-                        if app.listen.show_advanced {
-                            ui.add_space(12.0);
-                            let bg0 = ui.painter().add(Shape::Noop);
-                            let s0 = ui.add(
-                                egui::TextEdit::singleline(&mut app.listen.server_url)
-                                    .id(Id::new("listen-relay"))
-                                    .frame(false)
-                                    .margin(Margin::symmetric(12, 8))
-                                    .desired_width(iw - 24.0)
-                                    .font(sans(12.5))
-                                    .text_color(TEXT)
-                                    .hint_text(RichText::new("http://127.0.0.1:8787").color(FAINT)),
-                            );
-                            ui.painter().set(bg0, RectShape::new(s0.rect, 10.0, veil(0.06), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside));
-                            ui.add_space(4.0);
-                            paragraph(ui, "Uses the default secure online relay (works across Wi-Fi and mobile data). Enter http://127.0.0.1:8787 only for local offline hosting.", sans(11.5), FAINT, 2);
-                        }
                     });
                 top_edge_highlight(ui.painter(), identity.response.rect, 18.0);
                 ui.add_space(16.0);

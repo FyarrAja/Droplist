@@ -106,6 +106,9 @@ import com.dropfast.android.data.ListenSessionState
 import com.dropfast.android.data.ReleaseUpdate
 import com.dropfast.android.data.RoomState
 import com.dropfast.android.data.UpdateChecker
+import com.dropfast.android.data.exportBackupJson
+import com.dropfast.android.data.importBackupJson
+import com.dropfast.android.data.parseM3u
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.math.abs
@@ -162,6 +165,9 @@ fun DropfastRoot(
     var showAuth by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
     var showWallpaper by remember { mutableStateOf(false) }
+    var showSleepClock by remember { mutableStateOf(false) }
+    var backupStatus by remember { mutableStateOf("Ekspor atau pulihkan lagu favorit, riwayat, dan setelan suara dalam JSON.") }
+    DropfastColors.applyAccent(library.accentTheme)
     var playlistTarget by remember { mutableStateOf<TrackItem?>(null) }
     var playlistToast by remember { mutableStateOf<Pair<TrackItem, String>?>(null) }
     var likeBurstOrigin by remember { mutableStateOf<Offset?>(null) }
@@ -373,6 +379,76 @@ fun DropfastRoot(
     var collectionTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var collectionLoading by remember { mutableStateOf(false) }
     var collectionError by remember { mutableStateOf<String?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val payload = exportBackupJson(store.state.value)
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    ?: error("Tidak bisa menulis file backup")
+            }
+            withContext(Dispatchers.Main) {
+                backupStatus = res.fold(
+                    onSuccess = { "Backup JSON berhasil disimpan." },
+                    onFailure = { it.message ?: "Gagal menyimpan backup." }
+                )
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Tidak bisa membaca file backup")
+                importBackupJson(raw).getOrThrow()
+            }
+            withContext(Dispatchers.Main) {
+                res.onSuccess { data ->
+                    store.restoreBackup(data)
+                    com.dropfast.android.audio.DropfastPlaybackService.instance?.applyAudioEffects()
+                    backupStatus = "Dipulihkan: ${data.liked.size} favorit & ${data.history.size} riwayat."
+                }.onFailure {
+                    backupStatus = it.message ?: "File backup tidak valid."
+                }
+            }
+        }
+    }
+
+    val importM3uLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                val raw = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Tidak bisa membaca file playlist")
+                parseM3u(raw)
+            }
+            withContext(Dispatchers.Main) {
+                res.onFailure {
+                    backupStatus = it.message ?: "Gagal membaca file M3U."
+                }.onSuccess { queries ->
+                    if (queries.isEmpty()) {
+                        backupStatus = "Tidak ada judul lagu ditemukan di file M3U."
+                        return@onSuccess
+                    }
+                    backupStatus = "Mengimpor ${queries.size} lagu dari M3U..."
+                    var added = 0
+                    for (q in queries.take(15)) {
+                        val hit = api.search(q).getOrNull()
+                            ?.flatMap { it.items }
+                            ?.firstOrNull { it.isSong }
+                        if (hit != null) {
+                            playback.addToQueueNext(hit)
+                            added += 1
+                        }
+                    }
+                    backupStatus = "Berhasil menambahkan $added lagu dari playlist M3U ke antrean."
+                }
+            }
+        }
+    }
 
     val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -987,6 +1063,11 @@ fun DropfastRoot(
                     onMixBlendChange = { playback.setMixBlend(it) },
                     onSetTransitionMode = { playback.setTransitionMode(it) },
                     onSetAutomixSecs = { playback.setAutomixSecs(it) },
+                    onSetLyricStyle = { store.setLyricStyle(it) },
+                    onOpenSleepClock = {
+                        showPlayer = false
+                        showSleepClock = true
+                    },
                     onSetNormalize = { playback.setNormalizeVolume(it) },
                     onSetSleepTimer = { playback.setSleepTimer(it) }
                 )
@@ -996,6 +1077,18 @@ fun DropfastRoot(
                 library = library,
                 mixState = curMix,
                 actions = playerActions
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showSleepClock,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(200))
+        ) {
+            SleepClockOverlay(
+                currentTrack = currentTrack,
+                sleepMinutesLeft = sleepMinutesLeft,
+                onDismiss = { showSleepClock = false }
             )
         }
 
@@ -1017,6 +1110,7 @@ fun DropfastRoot(
                 currentTrack = currentTrack,
                 mixState = pbMix,
                 mixCandidates = profileCandidates,
+                backupStatus = backupStatus,
                 onDismiss = { showProfile = false },
                 onOpenLogin = {
                     showProfile = false
@@ -1030,6 +1124,20 @@ fun DropfastRoot(
                     showProfile = false
                     showWallpaper = true
                 },
+                onOpenSleepClock = {
+                    showProfile = false
+                    showSleepClock = true
+                },
+                onSetAccentTheme = { store.setAccentTheme(it) },
+                onSetLyricStyle = { store.setLyricStyle(it) },
+                onSetBlockAiMusic = {
+                    store.setBlockAiMusic(it)
+                    loadHome()
+                },
+                onSetStopOnClose = { store.setStopOnClose(it) },
+                onExportBackup = { exportBackupLauncher.launch("Dropfast-backup.json") },
+                onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                onImportM3u = { importM3uLauncher.launch(arrayOf("audio/x-mpegurl", "audio/mpegurl", "text/*", "*/*")) },
                 onSetEqPreset = { playback.setEqPreset(it) },
                 onSetCustomBand = { i, db -> playback.setCustomBand(i, db) },
                 onSetBassBoost = { e, s -> playback.setBassBoost(e, s) },
