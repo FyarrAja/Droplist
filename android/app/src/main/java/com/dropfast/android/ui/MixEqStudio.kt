@@ -13,21 +13,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,20 +43,27 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dropfast.android.audio.MixUiState
+import com.dropfast.android.data.detectTrackVibe
+import com.dropfast.android.data.planSmartMix
+import com.dropfast.android.data.recommendMixTargets
+import com.dropfast.android.model.CustomMixRule
 import com.dropfast.android.model.EQ_BAND_LABELS
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.model.TransitionMode
+import kotlinx.coroutines.delay
 import kotlin.math.pow
 
 fun filterHzReadout(open: Float): String {
@@ -213,9 +223,16 @@ fun MixEqStudio(
     currentTrack: TrackItem?,
     mixState: MixUiState,
     mixCandidates: List<TrackItem>,
+    onSearchTracks: suspend (String) -> List<TrackItem> = { emptyList() },
     onStartMix: (TrackItem) -> Unit,
     onCancelMix: () -> Unit,
     onMixBlendChange: (Float) -> Unit,
+    onStageMixTarget: (TrackItem?) -> Unit = {},
+    onSetAutoMixEnabled: (Boolean) -> Unit = {},
+    onSetAutoMixSmart: (Boolean) -> Unit = {},
+    onSetDefaultMixTiming: (Int, Int) -> Unit = { _, _ -> },
+    onSaveCustomMixRule: (String, CustomMixRule) -> Unit = { _, _ -> },
+    onRemoveCustomMixRule: (String) -> Unit = {},
     onSetTransitionMode: (TransitionMode) -> Unit,
     onSetAutomixSecs: (Int) -> Unit,
     onSetEqPreset: (EqPreset) -> Unit,
@@ -230,13 +247,53 @@ fun MixEqStudio(
     onSetSoundLofi: (Boolean) -> Unit,
     onSetSound8d: (Boolean) -> Unit
 ) {
-    val uniqueCandidates = remember(mixCandidates, currentTrack?.videoId) {
-        mixCandidates.filter { it.isSong && it.videoId != currentTrack?.videoId }.distinctBy { it.videoId }.take(18)
+    val recommended = remember(currentTrack?.videoId, mixCandidates) {
+        recommendMixTargets(currentTrack, mixCandidates, maxCount = 16)
     }
-    var selectedB by remember(currentTrack?.videoId, uniqueCandidates.firstOrNull()?.videoId) {
-        mutableStateOf(mixState.target ?: uniqueCandidates.firstOrNull())
-    }
+    val curRule = currentTrack?.videoId?.let { library.customMixRules[it] }
+    val selectedB = mixState.target
+        ?: mixState.stagedTarget
+        ?: curRule?.targetTrack
+        ?: recommended.firstOrNull()?.first
+
     var showPicker by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchLoading by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var draftSavedMsg by remember(currentTrack?.videoId) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(searchQuery, showPicker) {
+        val q = searchQuery.trim()
+        if (!showPicker || q.length < 2) {
+            searchResults = emptyList()
+            searchLoading = false
+            return@LaunchedEffect
+        }
+        searchLoading = true
+        delay(320)
+        val hits = runCatching { onSearchTracks(q) }.getOrDefault(emptyList())
+        searchResults = hits.filter { it.isSong && it.videoId != currentTrack?.videoId }.distinctBy { it.videoId }.take(18)
+        searchLoading = false
+    }
+
+    LaunchedEffect(draftSavedMsg) {
+        if (draftSavedMsg != null) {
+            delay(2000)
+            draftSavedMsg = null
+        }
+    }
+
+    val activePlan = remember(currentTrack, selectedB, library, mixState.plan) {
+        when {
+            mixState.active && mixState.plan != null -> mixState.plan
+            currentTrack != null && selectedB != null -> planSmartMix(currentTrack, selectedB, library)
+            else -> null
+        }
+    }
+
+    val displayedCueIn = curRule?.cueInSecs ?: library.mixCueInSecs
+    val displayedOutro = curRule?.outroOffsetSecs ?: library.mixOutroOffsetSecs
+    val displayedDuration = activePlan?.durationSecs ?: library.automixSecs
 
     val activeBands = library.resolvedBands7()
     val bassOverlay = floatArrayOf(2.6f, 1.4f, -0.8f, 0f, 0f, 0f, 0f)
@@ -252,11 +309,17 @@ fun MixEqStudio(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("Mix 2 Lagu (Automix)", style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
-                    Text("Transisi halus lagu A ke lagu B tanpa jeda", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint)
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Auto-Mix Pintar", style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        activePlan?.reason ?: if (library.autoMixEnabled) "Pilih lagu untuk merencanakan transisi otomatis" else "Auto-Mix nonaktif (manual saja)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (activePlan?.isCustom == true) Color(0xFF7BC4FF) else DropfastColors.Faint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Icon(Icons.Rounded.SwapHoriz, null, tint = DropfastColors.Accent, modifier = Modifier.size(18.dp))
+                DropfastSwitch(checked = library.autoMixEnabled, onCheckedChange = onSetAutoMixEnabled)
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -267,9 +330,10 @@ fun MixEqStudio(
                         .background(Color(0x18FFFFFF))
                         .border(0.7.dp, Color(0x28FFFFFF), RoundedCornerShape(14.dp))
                         .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text("LAGU A (SAAT INI)", fontSize = 9.sp, color = DropfastColors.Accent, fontWeight = FontWeight.Bold)
+                    val vA = currentTrack?.let { detectTrackVibe(it).label } ?: "-"
+                    Text("LAGU A · $vA", fontSize = 9.sp, color = DropfastColors.Accent, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(currentTrack?.title ?: "Belum ada", style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(currentTrack?.displayArtist ?: "-", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -279,66 +343,166 @@ fun MixEqStudio(
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (selectedB != null) Color(0x205BA8F7) else Color(0x14FFFFFF))
                         .border(0.7.dp, if (selectedB != null) Color(0x555BA8F7) else Color(0x28FFFFFF), RoundedCornerShape(14.dp))
-                        .clickable(enabled = uniqueCandidates.isNotEmpty() && !mixState.active) { showPicker = !showPicker }
+                        .clickable(enabled = !mixState.active) { showPicker = !showPicker }
                         .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text("LAGU B (KETUK PILIH)", fontSize = 9.sp, color = Color(0xFF7BC4FF), fontWeight = FontWeight.Bold)
-                    Text(selectedB?.title ?: "Pilih lagu...", style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(selectedB?.displayArtist ?: "Dari antrean / favorit", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val tagB = when {
+                        mixState.stagedTarget != null -> "TERPILIH"
+                        curRule?.targetTrack != null -> "KUSTOM"
+                        else -> "KETUK CARI"
+                    }
+                    Text("LAGU B · $tagB", fontSize = 9.sp, color = Color(0xFF7BC4FF), fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(selectedB?.title ?: "Cari lagu apa saja...", style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(selectedB?.displayArtist ?: "Dari YouTube / antrean", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            if (showPicker && uniqueCandidates.isNotEmpty()) {
+            if (showPicker) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 180.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0x88101118))
+                        .background(Color(0x92101118))
                         .border(0.7.dp, Color(0x2AFFFFFF), RoundedCornerShape(14.dp))
-                        .padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Pilih lagu B", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted)
-                        Icon(Icons.Rounded.Close, "Tutup", tint = DropfastColors.Muted, modifier = Modifier.size(16.dp).clickable { showPicker = false })
+                        Text("Pilih lagu B apa saja", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Muted, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (mixState.stagedTarget != null) {
+                                Text(
+                                    "Ikuti antrean",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DropfastColors.Accent,
+                                    modifier = Modifier.clickable {
+                                        onStageMixTarget(null)
+                                        showPicker = false
+                                    }
+                                )
+                            }
+                            Icon(Icons.Rounded.Close, "Tutup", tint = DropfastColors.Muted, modifier = Modifier.size(18.dp).clickable { showPicker = false })
+                        }
                     }
-                    uniqueCandidates.take(6).forEach { cand ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selectedB?.videoId == cand.videoId) Color(0x28FFFFFF) else Color.Transparent)
-                                .clickable {
-                                    selectedB = cand
-                                    showPicker = false
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x1CFFFFFF))
+                            .border(0.7.dp, Color(0x30FFFFFF), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Search, null, tint = DropfastColors.Muted, modifier = Modifier.size(16.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text("Cari lagu YouTube / remix / artis...", fontSize = 12.sp, color = DropfastColors.Faint)
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = Color.White, fontSize = 12.5.sp),
+                                cursorBrush = SolidColor(DropfastColors.Accent),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.6.dp, color = DropfastColors.Accent)
+                        } else if (searchQuery.isNotEmpty()) {
+                            Icon(Icons.Rounded.Close, "Hapus", tint = DropfastColors.Faint, modifier = Modifier.size(15.dp).clickable { searchQuery = "" })
+                        }
+                    }
+
+                    val showingSearch = searchQuery.trim().length >= 2
+                    val rows = if (showingSearch) {
+                        searchResults.map { it to detectTrackVibe(it).label }
+                    } else {
+                        recommended
+                    }
+                    if (rows.isEmpty()) {
+                        Text(
+                            if (showingSearch && !searchLoading) "Tidak ada lagu ditemukan." else "Ketik judul lagu untuk memilih bebas.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DropfastColors.Faint,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            rows.take(10).forEach { (cand, tag) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selectedB?.videoId == cand.videoId) Color(0x28FFFFFF) else Color.Transparent)
+                                        .clickable {
+                                            onStageMixTarget(cand)
+                                            showPicker = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ArtworkImage(url = cand.thumb, size = 30.dp, cornerRadius = 6.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cand.title, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(cand.displayArtist, fontSize = 10.sp, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color(0x1EFFFFFF))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(tag, fontSize = 9.sp, color = DropfastColors.Muted, maxLines = 1)
+                                    }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ArtworkImage(url = cand.thumb, size = 30.dp, cornerRadius = 6.dp)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(cand.title, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(cand.displayArtist, fontSize = 10.sp, color = DropfastColors.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val smartActive = library.autoMixSmart && curRule == null
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (smartActive) DropfastColors.Accent else Color(0x18FFFFFF))
+                        .border(0.7.dp, if (smartActive) DropfastColors.Accent else Color(0x28FFFFFF), CircleShape)
+                        .clickable {
+                            onSetAutoMixSmart(true)
+                            if (currentTrack != null && curRule != null && !curRule.autoMode) {
+                                onSaveCustomMixRule(currentTrack.videoId, curRule.copy(autoMode = true))
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Otomatis", style = MaterialTheme.typography.labelSmall, color = if (smartActive) DropfastColors.OnAccent else Color.White, fontWeight = if (smartActive) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                }
                 TransitionMode.entries.forEach { m ->
-                    val active = library.transitionMode == m
+                    val active = (!library.autoMixSmart || (curRule != null && !curRule.autoMode)) &&
+                        ((curRule?.takeIf { !it.autoMode }?.mode) ?: library.transitionMode) == m
                     Box(
                         modifier = Modifier
-                            .weight(1f)
                             .clip(CircleShape)
                             .background(if (active) DropfastColors.Accent else Color(0x18FFFFFF))
                             .border(0.7.dp, if (active) DropfastColors.Accent else Color(0x28FFFFFF), CircleShape)
-                            .clickable { onSetTransitionMode(m) }
-                            .padding(vertical = 7.dp),
+                            .clickable {
+                                onSetTransitionMode(m)
+                                if (currentTrack != null && curRule != null) {
+                                    onSaveCustomMixRule(currentTrack.videoId, curRule.copy(autoMode = false, mode = m, durationSecs = m.defaultSecs))
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(m.label, style = MaterialTheme.typography.labelSmall, color = if (active) DropfastColors.OnAccent else Color.White, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
@@ -346,19 +510,64 @@ fun MixEqStudio(
                 }
             }
 
-            LabeledSliderRow(
-                label = "Crossfader A ↔ B",
-                readout = if (mixState.active) "${(mixState.blend * 100).toInt()}% B" else "Transisi ${library.automixSecs}s",
-                value = if (mixState.active) mixState.blend else library.automixSecs.toFloat() / 12f,
-                range = 0f..1f,
-                onChange = { v ->
-                    if (mixState.active) onMixBlendChange(v)
-                    else onSetAutomixSecs((v * 12f).toInt().coerceIn(2, 12))
-                }
-            )
+            if (mixState.active) {
+                LabeledSliderRow(
+                    label = "Crossfader A ↔ B (Live)",
+                    readout = "${(mixState.blend * 100).toInt()}% B",
+                    value = mixState.blend,
+                    range = 0f..1f,
+                    onChange = onMixBlendChange
+                )
+            } else {
+                LabeledSliderRow(
+                    label = "Durasi transisi",
+                    readout = "${displayedDuration}s",
+                    value = displayedDuration.toFloat(),
+                    range = 2f..12f,
+                    onChange = { v ->
+                        val sec = v.toInt().coerceIn(2, 12)
+                        onSetAutoMixSmart(false)
+                        onSetAutomixSecs(sec)
+                        if (currentTrack != null && curRule != null) {
+                            onSaveCustomMixRule(currentTrack.videoId, curRule.copy(autoMode = false, durationSecs = sec))
+                        }
+                    }
+                )
+                LabeledSliderRow(
+                    label = "Mulai Lagu B (Cue-In)",
+                    readout = if (displayedCueIn == 0) "Awal (0s)" else "Mulai ${displayedCueIn}s",
+                    value = displayedCueIn.toFloat(),
+                    range = 0f..45f,
+                    onChange = { v ->
+                        val sec = v.toInt().coerceIn(0, 45)
+                        if (currentTrack != null && curRule != null) {
+                            onSaveCustomMixRule(currentTrack.videoId, curRule.copy(cueInSecs = sec))
+                        } else {
+                            onSetDefaultMixTiming(sec, displayedOutro)
+                        }
+                    }
+                )
+                LabeledSliderRow(
+                    label = "Potong outro Lagu A",
+                    readout = if (displayedOutro == 0) "Auto" else "-${displayedOutro}s lebih awal",
+                    value = displayedOutro.toFloat(),
+                    range = 0f..20f,
+                    onChange = { v ->
+                        val sec = v.toInt().coerceIn(0, 20)
+                        if (currentTrack != null && curRule != null) {
+                            onSaveCustomMixRule(currentTrack.videoId, curRule.copy(outroOffsetSecs = sec))
+                        } else {
+                            onSetDefaultMixTiming(displayedCueIn, sec)
+                        }
+                    }
+                )
+            }
 
             mixState.error?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = DropfastColors.WarnAmber)
+            }
+            draftSavedMsg?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF7BC4FF))
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -376,11 +585,73 @@ fun MixEqStudio(
                 ) {
                     val label = when {
                         mixState.preparing -> "Menyiapkan lagu B..."
-                        mixState.active -> "Batalkan mix (${(mixState.blend * 100).toInt()}%)"
-                        target == null -> "Tambahkan lagu ke antrean dulu"
-                        else -> "Mix A ke B (${library.automixSecs}s)"
+                        mixState.active -> "Batalkan (${(mixState.blend * 100).toInt()}%)"
+                        target == null -> "Pilih lagu B dulu"
+                        else -> "Mix sekarang (${displayedDuration}s)"
                     }
                     Text(label, style = MaterialTheme.typography.labelMedium, color = if (mixState.active) Color.White else DropfastColors.OnAccent, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                if (currentTrack != null && selectedB != null && !mixState.active) {
+                    Row(
+                        modifier = Modifier
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(if (curRule != null) Color(0x285BA8F7) else Color(0x1CFFFFFF))
+                            .border(0.8.dp, if (curRule != null) Color(0x665BA8F7) else Color(0x30FFFFFF), CircleShape)
+                            .clickable {
+                                onSaveCustomMixRule(
+                                    currentTrack.videoId,
+                                    CustomMixRule(
+                                        autoMode = library.autoMixSmart,
+                                        mode = activePlan?.mode ?: library.transitionMode,
+                                        durationSecs = displayedDuration,
+                                        cueInSecs = displayedCueIn,
+                                        outroOffsetSecs = displayedOutro,
+                                        targetTrack = selectedB
+                                    )
+                                )
+                                draftSavedMsg = "Aturan kustom disimpan untuk ${currentTrack.title}"
+                            }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.BookmarkAdd, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Text(if (curRule != null) "Perbarui" else "Simpan", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+
+            if (library.customMixRules.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Aturan lagu kustom (${library.customMixRules.size})", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        library.customMixRules.entries.toList().take(12).forEach { (fromId, r) ->
+                            val isCurrent = currentTrack?.videoId == fromId
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (isCurrent) Color(0x285BA8F7) else Color(0x18FFFFFF))
+                                    .border(0.7.dp, if (isCurrent) Color(0x665BA8F7) else Color(0x28FFFFFF), CircleShape)
+                                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val tgtName = r.targetTrack?.title?.take(14) ?: "Antrean"
+                                val modeTag = if (r.autoMode) "Auto" else "${r.mode.label} ${r.durationSecs}s"
+                                Text("→ $tgtName · $modeTag", fontSize = 10.sp, color = Color.White, maxLines = 1)
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    "Hapus aturan",
+                                    tint = DropfastColors.Muted,
+                                    modifier = Modifier.size(14.dp).clickable { onRemoveCustomMixRule(fromId) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

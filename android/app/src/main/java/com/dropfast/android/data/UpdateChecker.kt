@@ -1,12 +1,22 @@
 package com.dropfast.android.data
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.dropfast.android.BuildConfig
+import com.dropfast.android.MainActivity
+import com.dropfast.android.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -32,6 +42,11 @@ data class ReleaseUpdate(
 object UpdateChecker {
     private const val LATEST_API = "https://api.github.com/repos/FyarrAja/Droplist/releases/latest"
     private const val MAX_APK_BYTES = 64L * 1024L * 1024L
+    private const val UPDATE_CHANNEL_ID = "dropfast_updates"
+    private const val UPDATE_NOTIF_ID = 4401
+    private const val PREF_META = "dropfast_meta"
+    private const val KEY_LAST_NOTIFIED = "last_notified_update_version"
+    const val EXTRA_OPEN_UPDATE_TAB = "open_update_tab"
     private val ALLOWED_HOSTS = setOf(
         "github.com",
         "objects.githubusercontent.com",
@@ -114,6 +129,51 @@ object UpdateChecker {
             }
         }
     }.getOrNull()
+
+    fun notifyUpdateAvailable(context: Context, update: ReleaseUpdate) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val prefs = context.getSharedPreferences(PREF_META, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_LAST_NOTIFIED, "") == update.version) {
+            return
+        }
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "Pembaruan Dropfast",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifikasi saat versi baru Dropfast tersedia"
+            }
+            mgr.createNotificationChannel(ch)
+        }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_UPDATE_TAB, true)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIF_ID,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_dropfast)
+            .setContentTitle("Update Dropfast v${update.version} tersedia")
+            .setContentText("Ketuk untuk melihat pembaruan dan pasang langsung.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIF_ID, notif)
+            prefs.edit().putString(KEY_LAST_NOTIFIED, update.version).apply()
+        }
+    }
 
     suspend fun downloadAndInstall(
         context: Context,

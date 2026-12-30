@@ -132,7 +132,9 @@ import java.io.File
 fun DropfastRoot(
     api: InnerTubeClient,
     store: DropfastStore,
-    playback: PlaybackController
+    playback: PlaybackController,
+    openUpdateRequest: Boolean = false,
+    onConsumeOpenUpdate: () -> Unit = {}
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -164,10 +166,19 @@ fun DropfastRoot(
     var showPlayer by rememberSaveable { mutableStateOf(false) }
     var showAuth by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
+    var profileInitialTab by remember { mutableIntStateOf(0) }
     var showWallpaper by remember { mutableStateOf(false) }
     var showSleepClock by remember { mutableStateOf(false) }
     var backupStatus by remember { mutableStateOf("Ekspor atau pulihkan lagu favorit, riwayat, dan setelan suara dalam JSON.") }
     DropfastColors.applyAccent(library.accentTheme)
+
+    LaunchedEffect(openUpdateRequest) {
+        if (openUpdateRequest) {
+            profileInitialTab = 4
+            showProfile = true
+            onConsumeOpenUpdate()
+        }
+    }
     var playlistTarget by remember { mutableStateOf<TrackItem?>(null) }
     var playlistToast by remember { mutableStateOf<Pair<TrackItem, String>?>(null) }
     var likeBurstOrigin by remember { mutableStateOf<Offset?>(null) }
@@ -323,6 +334,7 @@ fun DropfastRoot(
                     availableUpdate = upd
                     if (upd != null) {
                         updateMsg = "Tersedia v${upd.version} · siap dipasang langsung"
+                        UpdateChecker.notifyUpdateAvailable(ctx, upd)
                     } else if (manual) {
                         updateMsg = "Sudah versi terbaru (v${BuildConfig.VERSION_NAME})"
                     }
@@ -981,6 +993,7 @@ fun DropfastRoot(
                             onInstall = { startInAppUpdate(upd) },
                             onDetails = {
                                 updateBannerDismissed = true
+                                profileInitialTab = 4
                                 showProfile = true
                             },
                             onDismiss = { updateBannerDismissed = true }
@@ -1061,6 +1074,15 @@ fun DropfastRoot(
                     onStartMix = { playback.startMix(it) },
                     onCancelMix = { playback.cancelMix() },
                     onMixBlendChange = { playback.setMixBlend(it) },
+                    onSearchMixTracks = { q ->
+                        api.search(q).getOrNull()?.flatMap { it.items }?.filter { it.isSong }?.distinctBy { it.videoId }.orEmpty()
+                    },
+                    onStageMixTarget = { playback.stageMixTarget(it) },
+                    onSetAutoMixEnabled = { playback.setAutoMixEnabled(it) },
+                    onSetAutoMixSmart = { playback.setAutoMixSmart(it) },
+                    onSetDefaultMixTiming = { c, o -> playback.setDefaultMixTiming(c, o) },
+                    onSaveCustomMixRule = { id, rule -> playback.saveCustomMixRule(id, rule) },
+                    onRemoveCustomMixRule = { playback.removeCustomMixRule(it) },
                     onSetTransitionMode = { playback.setTransitionMode(it) },
                     onSetAutomixSecs = { playback.setAutomixSecs(it) },
                     onSetLyricStyle = { store.setLyricStyle(it) },
@@ -1107,11 +1129,15 @@ fun DropfastRoot(
                 library = library,
                 sleepMinutesLeft = sleepMinutesLeft,
                 hazeState = backdropHaze,
+                initialTab = profileInitialTab,
                 currentTrack = currentTrack,
                 mixState = pbMix,
                 mixCandidates = profileCandidates,
                 backupStatus = backupStatus,
-                onDismiss = { showProfile = false },
+                onDismiss = {
+                    showProfile = false
+                    profileInitialTab = 0
+                },
                 onOpenLogin = {
                     showProfile = false
                     showAuth = true
@@ -1146,6 +1172,15 @@ fun DropfastRoot(
                 onStartMix = { playback.startMix(it) },
                 onCancelMix = { playback.cancelMix() },
                 onMixBlendChange = { playback.setMixBlend(it) },
+                onSearchMixTracks = { q ->
+                    api.search(q).getOrNull()?.flatMap { it.items }?.filter { it.isSong }?.distinctBy { it.videoId }.orEmpty()
+                },
+                onStageMixTarget = { playback.stageMixTarget(it) },
+                onSetAutoMixEnabled = { playback.setAutoMixEnabled(it) },
+                onSetAutoMixSmart = { playback.setAutoMixSmart(it) },
+                onSetDefaultMixTiming = { c, o -> playback.setDefaultMixTiming(c, o) },
+                onSaveCustomMixRule = { id, rule -> playback.saveCustomMixRule(id, rule) },
+                onRemoveCustomMixRule = { playback.removeCustomMixRule(it) },
                 onSetTransitionMode = { playback.setTransitionMode(it) },
                 onSetAutomixSecs = { playback.setAutomixSecs(it) },
                 onSetSoundStyle = { playback.setSoundStyle(it) },

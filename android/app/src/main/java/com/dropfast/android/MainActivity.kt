@@ -1,6 +1,7 @@
 package com.dropfast.android
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -9,13 +10,16 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import com.dropfast.android.audio.PlaybackController
+import com.dropfast.android.data.UpdateChecker
 import com.dropfast.android.ui.DropfastRoot
 import com.dropfast.android.ui.DropfastTheme
 
 class MainActivity : ComponentActivity() {
     private lateinit var playback: PlaybackController
+    private val openUpdateTrigger = mutableStateOf(false)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -50,15 +54,26 @@ class MainActivity : ComponentActivity() {
 
         val app = application as DropfastApp
         playback = PlaybackController(this, app.api, app.store)
+        openUpdateTrigger.value = intent?.getBooleanExtra(UpdateChecker.EXTRA_OPEN_UPDATE_TAB, false) == true
 
         setContent {
             DropfastTheme {
                 DropfastRoot(
                     api = app.api,
                     store = app.store,
-                    playback = playback
+                    playback = playback,
+                    openUpdateRequest = openUpdateTrigger.value,
+                    onConsumeOpenUpdate = { openUpdateTrigger.value = false }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(UpdateChecker.EXTRA_OPEN_UPDATE_TAB, false)) {
+            openUpdateTrigger.value = true
         }
     }
 

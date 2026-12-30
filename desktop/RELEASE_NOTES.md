@@ -1,6 +1,5 @@
-- Full feature parity across Dropfast Desktop and Android:
-  - Added 9 Accent Theme swatches (Pearl, Cover, Ocean, Emerald, Amber, Rose, Violet, Coral, Sky) to Android with live UI tinting
-  - Added fullscreen frosted-glass Sleep Clock (Jam Tidur) and 3 Lyric Display Styles (Stacked, Kinetic, Split) to Android
-  - Added JSON Backup/Restore, M3U/M3U8 Playlist Import (SAF file picker), Block AI-generated songs toggle, and Stop playback on close toggle to Android
-  - Removed the manual Relay URL button on Desktop to match Android: both apps are now locked cleanly to the encrypted Cloudflare Workers HTTPS relay
-  - Cleaned up unused rotary knob helper code on Desktop
+- Smart Auto-Mix Engine across Desktop and Android:
+  - Automatic end-of-track transitions powered by a smart vibe/energy/language planner (Club, Lo-fi, Smooth, Quick) with safe duration scaling for short tracks
+  - Live YouTube song search inside Mix & EQ Studio so you can pick ANY song as Deck B instead of only 4–6 presets
+  - Per-song Custom Mix Rules: save a custom next track, mode, transition length, Deck B Cue-In start time, and Deck A Outro trim for any song (with removable rule chips)
+  - Android: native system notification when a newer Dropfast release is available, opening Profil -> Update directly when tapped

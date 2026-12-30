@@ -4393,25 +4393,54 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let accent = accent_color(app, ui.ctx());
     let cur_item = app.now_playing();
     let cur_vid = cur_item.map(|it| it.video_id.as_str()).unwrap_or("");
-    let mut candidates: Vec<Item> = Vec::new();
+    let cur_rule = cur_item.and_then(|it| app.saved.mix_rules.get(&it.video_id));
+    let mut pool: Vec<Item> = Vec::new();
     let next_start = app.saved.current.map_or(0, |i| i + 1);
     for it in app.saved.queue.iter().skip(next_start).chain(app.saved.liked.iter()).chain(app.saved.recent.iter()) {
-        if it.is_song() && it.video_id != cur_vid && !candidates.iter().any(|c| c.video_id == it.video_id) {
-            candidates.push(it.clone());
-            if candidates.len() >= 6 {
-                break;
-            }
+        if it.is_song() && it.video_id != cur_vid {
+            pool.push(it.clone());
         }
     }
+    let recommendations = crate::playback::recommend_mix_targets(cur_item, &pool, 8);
+    let showing_search = app.mix_search_query.trim().len() >= 2;
+    let picker_rows: Vec<(Item, &'static str)> = if showing_search {
+        app.mix_search_results
+            .iter()
+            .filter(|it| it.is_song() && it.video_id != cur_vid)
+            .take(8)
+            .map(|it| (it.clone(), crate::playback::detect_track_vibe(it).label()))
+            .collect()
+    } else {
+        recommendations.clone()
+    };
     let selected_b = app
         .mix_target
         .clone()
         .filter(|it| it.video_id != cur_vid)
-        .or_else(|| candidates.first().cloned());
+        .or_else(|| cur_rule.and_then(|r| r.target_track.clone()).filter(|it| it.video_id != cur_vid))
+        .or_else(|| recommendations.first().map(|(it, _)| it.clone()));
+    let active_plan = cur_item.zip(selected_b.as_ref()).map(|(a, b)| {
+        crate::playback::plan_smart_mix(
+            a,
+            b,
+            app.saved.auto_mix_smart,
+            app.saved.transition_mode,
+            app.saved.crossfade_secs,
+            app.saved.mix_cue_in_secs,
+            app.saved.mix_outro_offset_secs,
+            cur_rule,
+        )
+    });
+    let displayed_secs = active_plan.as_ref().map_or(app.saved.crossfade_secs, |p| p.duration_secs);
+    let displayed_cue = cur_rule.map_or(app.saved.mix_cue_in_secs, |r| r.cue_in_secs);
+    let displayed_outro = cur_rule.map_or(app.saved.mix_outro_offset_secs, |r| r.outro_offset_secs);
 
-    let mix_card_h = 166.0;
+    let rules_h = if app.saved.mix_rules.is_empty() { 0.0 } else { 28.0 };
+    let picker_row_count = picker_rows.len().min(4);
+    let picker_h = if picker_row_count == 0 { 22.0 } else { picker_row_count as f32 * 26.0 + 4.0 };
+    let mix_card_h = 204.0 + picker_h + rules_h;
     let curve_h = 152.0;
-    let sliders_h = 4.0 * 36.0;
+    let sliders_h = 6.0 * 36.0;
     let pads_h = 84.0;
     let macros_h = 86.0;
     let total_h = 2.0 * CARD_PAD + 36.0 + 8.0 + mix_card_h + 10.0 + SETTING_ROW + 4.0 + curve_h + 10.0 + sliders_h + 8.0 + pads_h + 10.0 + macros_h + 12.0;
@@ -4420,19 +4449,41 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let size = vec2(width, SETTING_ROW);
 
         let (top_row, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+        let top_note = if app.sound_bypass {
+            "A/B bypass active: dry original audio".to_owned()
+        } else if let Some(plan) = &active_plan {
+            plan.reason.clone()
+        } else {
+            "Smart Auto-Mix, search any Deck B, drag EQ dots".to_owned()
+        };
         label(
             ui,
             pos2(top_row.left() + 12.0, top_row.center().y),
             Align2::LEFT_CENTER,
-            if app.sound_bypass {
-                "A/B bypass active: dry original audio"
-            } else {
-                "Mix tracks A to B, drag EQ dots, slide FX freely"
-            },
+            &top_note,
             medium(12.0),
             if app.sound_bypass { accent } else { MUTED },
-            width - 172.0,
+            width - 280.0,
         );
+        let auto_rect = Rect::from_min_size(pos2(top_row.right() - 266.0, top_row.center().y - 14.0), vec2(118.0, 28.0));
+        let auto_resp = ui.interact(auto_rect, Id::new("mix-auto-toggle"), Sense::click());
+        ui.painter().rect(
+            auto_rect,
+            14.0,
+            if app.saved.auto_mix_enabled { accent } else { veil(0.08 + 0.06 * hover_of(ui, &auto_resp)) },
+            Stroke::new(1.0_f32, if app.saved.auto_mix_enabled { accent } else { veil(0.18) }),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            auto_rect.center(),
+            Align2::CENTER_CENTER,
+            if app.saved.auto_mix_enabled { "Auto-Mix ON" } else { "Auto-Mix OFF" },
+            medium(11.0),
+            if app.saved.auto_mix_enabled { ON_ACCENT } else { TEXT },
+        );
+        if auto_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            out.push(Action::SetAutoMixEnabled(!app.saved.auto_mix_enabled));
+        }
         let ab_rect = Rect::from_min_size(pos2(top_row.right() - 142.0, top_row.center().y - 14.0), vec2(132.0, 28.0));
         let ab_resp = ui.interact(ab_rect, Id::new("sound-ab-bypass"), Sense::click());
         ui.painter().rect(
@@ -4460,44 +4511,107 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let half_w = (mrect.width() - 32.0) * 0.5;
         let deck_a = Rect::from_min_size(pos2(mrect.left() + 12.0, mrect.top() + 12.0), vec2(half_w, 46.0));
         let deck_b = Rect::from_min_size(pos2(deck_a.right() + 8.0, mrect.top() + 12.0), vec2(half_w, 46.0));
+        let vibe_a = cur_item.map_or("-", |it| crate::playback::detect_track_vibe(it).label());
         ui.painter().rect(deck_a, 10.0, glass(255, 255, 255, 10), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
-        label(ui, pos2(deck_a.left() + 10.0, deck_a.top() + 13.0), Align2::LEFT_CENTER, "DECK A (NOW)", bold(9.0), accent, half_w - 20.0);
+        label(ui, pos2(deck_a.left() + 10.0, deck_a.top() + 13.0), Align2::LEFT_CENTER, &format!("DECK A · {vibe_a}"), bold(9.0), accent, half_w - 20.0);
         label(ui, pos2(deck_a.left() + 10.0, deck_a.top() + 31.0), Align2::LEFT_CENTER, cur_item.map_or("No track playing", |it| it.title.as_str()), medium(12.0), TEXT, half_w - 20.0);
 
+        let tag_b = if app.mix_target.is_some() {
+            "DECK B · SELECTED"
+        } else if cur_rule.and_then(|r| r.target_track.as_ref()).is_some() {
+            "DECK B · CUSTOM"
+        } else {
+            "DECK B · SMART PICK"
+        };
         ui.painter().rect(deck_b, 10.0, accent.gamma_multiply(0.12), Stroke::new(1.0_f32, accent.gamma_multiply(0.35)), StrokeKind::Inside);
-        label(ui, pos2(deck_b.left() + 10.0, deck_b.top() + 13.0), Align2::LEFT_CENTER, "DECK B (NEXT MIX)", bold(9.0), accent, half_w - 20.0);
-        label(ui, pos2(deck_b.left() + 10.0, deck_b.top() + 31.0), Align2::LEFT_CENTER, selected_b.as_ref().map_or("Play a song or like tracks", |it| it.title.as_str()), medium(12.0), TEXT, half_w - 20.0);
+        label(ui, pos2(deck_b.left() + 10.0, deck_b.top() + 13.0), Align2::LEFT_CENTER, tag_b, bold(9.0), accent, half_w - 20.0);
+        label(ui, pos2(deck_b.left() + 10.0, deck_b.top() + 31.0), Align2::LEFT_CENTER, selected_b.as_ref().map_or("Search any song below", |it| it.title.as_str()), medium(12.0), TEXT, half_w - 20.0);
 
-        let cy = deck_a.bottom() + 8.0;
-        let pick_count = candidates.len().min(4);
-        if pick_count > 0 {
-            let cw = ((mrect.width() - 24.0 - 6.0 * (pick_count - 1) as f32) / pick_count as f32).max(60.0);
-            for (i, cand) in candidates.iter().take(pick_count).enumerate() {
-                let cr = Rect::from_min_size(pos2(mrect.left() + 12.0 + i as f32 * (cw + 6.0), cy), vec2(cw, 24.0));
+        let search_r = Rect::from_min_size(pos2(mrect.left() + 12.0, deck_a.bottom() + 8.0), vec2(mrect.width() - 24.0, 28.0));
+        ui.painter().rect(search_r, 10.0, veil(0.08), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+        let mut q_draft = app.mix_search_query.clone();
+        let edit_r = search_r.shrink2(vec2(10.0, 4.0));
+        let edit = ui.put(
+            edit_r,
+            egui::TextEdit::singleline(&mut q_draft)
+                .frame(false)
+                .font(sans(11.5))
+                .text_color(TEXT)
+                .hint_text(if app.mix_search_busy { "Searching YouTube..." } else { "Search any YouTube song / remix for Deck B..." }),
+        );
+        if edit.changed() {
+            out.push(Action::SetMixSearchQuery(q_draft));
+        }
+
+        let mut py = search_r.bottom() + 6.0;
+        if picker_rows.is_empty() {
+            label(
+                ui,
+                pos2(mrect.left() + 16.0, py + 9.0),
+                Align2::LEFT_CENTER,
+                if showing_search && !app.mix_search_busy { "No matching songs found" } else { "Type a title to search any song for Deck B" },
+                sans(10.5),
+                FAINT,
+                mrect.width() - 32.0,
+            );
+            py += 22.0;
+        } else {
+            for (cand, tag) in picker_rows.iter().take(4) {
+                let cr = Rect::from_min_size(pos2(mrect.left() + 12.0, py), vec2(mrect.width() - 24.0, 24.0));
                 let resp = ui.interact(cr, Id::new(("mix-pick", &cand.video_id)), Sense::click());
                 let active = selected_b.as_ref().is_some_and(|s| s.video_id == cand.video_id);
-                ui.painter().rect(cr, 12.0, if active { accent.gamma_multiply(0.28) } else { veil(0.08) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.14) }), StrokeKind::Inside);
-                label(ui, cr.center(), Align2::CENTER_CENTER, &cand.title, sans(10.5), if active { TEXT } else { MUTED }, cw - 12.0);
+                ui.painter().rect(cr, 8.0, if active { accent.gamma_multiply(0.24) } else { veil(0.05) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.10) }), StrokeKind::Inside);
+                label(ui, pos2(cr.left() + 10.0, cr.center().y), Align2::LEFT_CENTER, &format!("{} · {}", cand.title, cand.subtitle), sans(10.5), if active { TEXT } else { MUTED }, cr.width() - 96.0);
+                label(ui, pos2(cr.right() - 10.0, cr.center().y), Align2::RIGHT_CENTER, tag, bold(9.5), if active { accent } else { FAINT }, 80.0);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     out.push(Action::MixSelectTarget(Some(cand.clone())));
                 }
+                py += 26.0;
             }
+            py += 4.0;
         }
 
-        let my = cy + 32.0;
-        let mw = (mrect.width() - 24.0 - 18.0) / 4.0;
+        let my = py + 4.0;
+        let mw = (mrect.width() - 24.0 - 24.0) / 5.0;
+        let smart_on = app.saved.auto_mix_smart && cur_rule.is_none();
+        let sr = Rect::from_min_size(pos2(mrect.left() + 12.0, my), vec2(mw, 26.0));
+        let sresp = ui.interact(sr, Id::new("mix-mode-smart"), Sense::click());
+        ui.painter().rect(sr, 13.0, if smart_on { accent } else { veil(0.08) }, Stroke::new(1.0_f32, if smart_on { accent } else { veil(0.14) }), StrokeKind::Inside);
+        ui.painter().text(sr.center(), Align2::CENTER_CENTER, "Smart", if smart_on { bold(11.0) } else { medium(11.0) }, if smart_on { ON_ACCENT } else { TEXT });
+        if sresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            out.push(Action::SetAutoMixSmart(true));
+            if let (Some(cur), Some(r)) = (cur_item, cur_rule)
+                && !r.auto_mode
+            {
+                let mut next_r = r.clone();
+                next_r.auto_mode = true;
+                out.push(Action::SaveMixRule(cur.video_id.clone(), next_r));
+            }
+        }
         for (i, mode) in crate::app::TransitionMode::ALL.into_iter().enumerate() {
-            let mr = Rect::from_min_size(pos2(mrect.left() + 12.0 + i as f32 * (mw + 6.0), my), vec2(mw, 26.0));
+            let mr = Rect::from_min_size(pos2(mrect.left() + 12.0 + (i + 1) as f32 * (mw + 6.0), my), vec2(mw, 26.0));
             let resp = ui.interact(mr, Id::new(("mix-mode", mode.label())), Sense::click());
-            let active = app.saved.transition_mode == mode;
+            let active = (!app.saved.auto_mix_smart || cur_rule.is_some_and(|r| !r.auto_mode))
+                && cur_rule.filter(|r| !r.auto_mode).map_or(app.saved.transition_mode, |r| r.mode) == mode;
             ui.painter().rect(mr, 13.0, if active { accent } else { veil(0.08) }, Stroke::new(1.0_f32, if active { accent } else { veil(0.14) }), StrokeKind::Inside);
             ui.painter().text(mr.center(), Align2::CENTER_CENTER, mode.label(), if active { bold(11.0) } else { medium(11.0) }, if active { ON_ACCENT } else { TEXT });
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 out.push(Action::SetMixMode(mode));
+                if let (Some(cur), Some(r)) = (cur_item, cur_rule) {
+                    let mut next_r = r.clone();
+                    next_r.auto_mode = false;
+                    next_r.mode = mode;
+                    next_r.duration_secs = mode.default_secs();
+                    out.push(Action::SaveMixRule(cur.video_id.clone(), next_r));
+                }
             }
         }
 
-        let btn_r = Rect::from_min_size(pos2(mrect.left() + 12.0, my + 34.0), vec2(mrect.width() - 24.0, 32.0));
+        let btn_y = my + 34.0;
+        let can_save = cur_item.is_some() && selected_b.is_some();
+        let save_w = if can_save { 126.0 } else { 0.0 };
+        let btn_w = mrect.width() - 24.0 - if can_save { save_w + 8.0 } else { 0.0 };
+        let btn_r = Rect::from_min_size(pos2(mrect.left() + 12.0, btn_y), vec2(btn_w, 32.0));
         let is_mixing = app.mix_active.is_some();
         let progress = app
             .mix_active
@@ -4512,14 +4626,58 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let btn_txt = if is_mixing {
             format!("Cancel mix ({:.0}%)", progress * 100.0)
         } else {
-            format!("Mix A to B ({}s · {})", app.saved.crossfade_secs, app.saved.transition_mode.label())
+            format!("Mix now ({}s · {})", displayed_secs, active_plan.as_ref().map_or(app.saved.transition_mode.label(), |p| p.mode.label()))
         };
         ui.painter().text(btn_r.center(), Align2::CENTER_CENTER, btn_txt, bold(12.0), if is_mixing { TEXT } else { ON_ACCENT });
         if btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             if is_mixing {
                 out.push(Action::MixCancel);
-            } else if let Some(b) = selected_b {
+            } else if let Some(b) = selected_b.clone() {
                 out.push(Action::MixStart(b));
+            }
+        }
+        if can_save {
+            let sr_btn = Rect::from_min_size(pos2(btn_r.right() + 8.0, btn_y), vec2(save_w, 32.0));
+            let sbr = ui.interact(sr_btn, Id::new("mix-save-rule"), Sense::click());
+            ui.painter().rect(sr_btn, 16.0, if cur_rule.is_some() { accent.gamma_multiply(0.24) } else { veil(0.10) }, Stroke::new(1.0_f32, if cur_rule.is_some() { accent } else { veil(0.20) }), StrokeKind::Inside);
+            ui.painter().text(sr_btn.center(), Align2::CENTER_CENTER, if cur_rule.is_some() { "Update rule" } else { "Save rule" }, medium(11.5), TEXT);
+            if sbr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                && let (Some(cur), Some(b)) = (cur_item, selected_b.clone())
+            {
+                out.push(Action::SaveMixRule(
+                    cur.video_id.clone(),
+                    crate::app::CustomMixRule {
+                        auto_mode: app.saved.auto_mix_smart,
+                        mode: active_plan.as_ref().map_or(app.saved.transition_mode, |p| p.mode),
+                        duration_secs: displayed_secs,
+                        cue_in_secs: displayed_cue,
+                        outro_offset_secs: displayed_outro,
+                        target_track: Some(b),
+                    },
+                ));
+            }
+        }
+
+        if !app.saved.mix_rules.is_empty() {
+            let mut rx = mrect.left() + 12.0;
+            let ry = btn_y + 38.0;
+            for (from_id, r) in app.saved.mix_rules.iter().take(4) {
+                let name = r.target_track.as_ref().map_or("Queue", |t| t.title.as_str());
+                let short: String = name.chars().take(12).collect();
+                let mode_tag = if r.auto_mode { "Auto".to_owned() } else { format!("{} {}s", r.mode.label(), r.duration_secs) };
+                let chip_txt = format!("-> {short} · {mode_tag}  ×");
+                let cw = (chip_txt.len() as f32 * 5.8 + 18.0).min(180.0);
+                if rx + cw > mrect.right() - 12.0 {
+                    break;
+                }
+                let rr = Rect::from_min_size(pos2(rx, ry), vec2(cw, 22.0));
+                let rresp = ui.interact(rr, Id::new(("mix-rule-del", from_id)), Sense::click());
+                ui.painter().rect(rr, 11.0, veil(0.08 + 0.05 * hover_of(ui, &rresp)), Stroke::new(1.0_f32, veil(0.16)), StrokeKind::Inside);
+                label(ui, rr.center(), Align2::CENTER_CENTER, &chip_txt, sans(10.0), TEXT, cw - 10.0);
+                if rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    out.push(Action::RemoveMixRule(from_id.clone()));
+                }
+                rx += cw + 6.0;
             }
         }
 
@@ -4537,11 +4695,13 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
         ui.add_space(10.0);
         let slider_w = width - 20.0;
-        let sl_rows: [(&str, String, f32, f32, f32, f32); 4] = [
+        let sl_rows: [(&str, String, f32, f32, f32, f32); 6] = [
             ("Speed & pitch", format!("{:.2}x", app.saved.sound_speed), app.saved.sound_speed, 0.75, 1.25, 1.0),
             ("Filter low-pass", filter_readout(app.saved.sound_filter), app.saved.sound_filter, 0.0, 1.0, 1.0),
             ("Reverb hall", format!("{:.0}%", app.saved.sound_reverb * 100.0), app.saved.sound_reverb, 0.0, 1.0, 0.0),
-            ("Transition length", format!("{}s", app.saved.crossfade_secs), app.saved.crossfade_secs as f32, 0.0, 12.0, 6.0),
+            ("Transition length", format!("{displayed_secs}s"), displayed_secs as f32, 2.0, 12.0, 6.0),
+            ("Deck B Cue-In", if displayed_cue == 0 { "Start (0s)".to_owned() } else { format!("{displayed_cue}s") }, displayed_cue as f32, 0.0, 45.0, 0.0),
+            ("Outro trim (A)", if displayed_outro == 0 { "Auto".to_owned() } else { format!("-{displayed_outro}s") }, displayed_outro as f32, 0.0, 20.0, 0.0),
         ];
         for (idx, (lbl, readout, val, mn, mx, def)) in sl_rows.into_iter().enumerate() {
             let (sr, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
@@ -4551,7 +4711,36 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                     0 => out.push(Action::SetSoundSpeed(next)),
                     1 => out.push(Action::SetSoundFilter(next)),
                     2 => out.push(Action::SetSoundReverb(next)),
-                    _ => out.push(Action::SetCrossfadeSecs(next.round() as u8)),
+                    3 => {
+                        let sec = next.round().clamp(2.0, 12.0) as u8;
+                        out.push(Action::SetCrossfadeSecs(sec));
+                        if let (Some(cur), Some(rl)) = (cur_item, cur_rule) {
+                            let mut next_r = rl.clone();
+                            next_r.auto_mode = false;
+                            next_r.duration_secs = sec;
+                            out.push(Action::SaveMixRule(cur.video_id.clone(), next_r));
+                        }
+                    }
+                    4 => {
+                        let sec = next.round().clamp(0.0, 45.0) as u8;
+                        if let (Some(cur), Some(rl)) = (cur_item, cur_rule) {
+                            let mut next_r = rl.clone();
+                            next_r.cue_in_secs = sec;
+                            out.push(Action::SaveMixRule(cur.video_id.clone(), next_r));
+                        } else {
+                            out.push(Action::SetMixCueIn(sec));
+                        }
+                    }
+                    _ => {
+                        let sec = next.round().clamp(0.0, 20.0) as u8;
+                        if let (Some(cur), Some(rl)) = (cur_item, cur_rule) {
+                            let mut next_r = rl.clone();
+                            next_r.outro_offset_secs = sec;
+                            out.push(Action::SaveMixRule(cur.video_id.clone(), next_r));
+                        } else {
+                            out.push(Action::SetMixOutroOffset(sec));
+                        }
+                    }
                 }
             }
         }

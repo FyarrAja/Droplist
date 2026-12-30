@@ -61,6 +61,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -97,10 +98,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Paritas penuh Desktop & Android: 9 tema warna aksen, Jam Tidur fullscreen kaca, dan 3 gaya lirik (Stacked, Kinetic, Split)",
-    "Backup & Restore JSON, Impor Playlist .m3u/.m3u8 (lewat file picker aman Android), dan tombol Blokir Lagu AI",
-    "Toggle baru 'Hentikan Saat Ditutup' di Sistem agar musik otomatis berhenti saat aplikasi di-close dari Recent Apps",
-    "Desktop ikut menghapus tombol Relay URL manual agar kedua aplikasi sama-sama terkunci aman ke relay Cloudflare HTTPS"
+    "Auto-Mix Pintar baru: otomatis memilih mode & durasi transisi sesuai energi/bahasa lagu, dengan Cue-In Lagu B dan Potong Outro",
+    "Cari lagu apa saja dari YouTube untuk dijadikan Lagu B dan simpan aturan mix kustom per lagu (bukan lagi terbatas 6 lagu)",
+    "Notifikasi sistem Android otomatis saat versi baru Dropfast tersedia, langsung membuka tab Update saat diketuk"
 )
 
 @Composable
@@ -108,6 +108,7 @@ fun ProfileSettingsSheet(
     library: PersistedLibrary,
     sleepMinutesLeft: Int?,
     hazeState: HazeState,
+    initialTab: Int = 0,
     currentTrack: TrackItem? = null,
     mixState: MixUiState = MixUiState(),
     mixCandidates: List<TrackItem> = emptyList(),
@@ -132,6 +133,13 @@ fun ProfileSettingsSheet(
     onStartMix: (TrackItem) -> Unit = {},
     onCancelMix: () -> Unit = {},
     onMixBlendChange: (Float) -> Unit = {},
+    onSearchMixTracks: suspend (String) -> List<TrackItem> = { emptyList() },
+    onStageMixTarget: (TrackItem?) -> Unit = {},
+    onSetAutoMixEnabled: (Boolean) -> Unit = {},
+    onSetAutoMixSmart: (Boolean) -> Unit = {},
+    onSetDefaultMixTiming: (Int, Int) -> Unit = { _, _ -> },
+    onSaveCustomMixRule: (String, com.dropfast.android.model.CustomMixRule) -> Unit = { _, _ -> },
+    onRemoveCustomMixRule: (String) -> Unit = {},
     onSetTransitionMode: (TransitionMode) -> Unit = {},
     onSetAutomixSecs: (Int) -> Unit = {},
     onSetSoundStyle: (SoundStyle) -> Unit = {},
@@ -163,7 +171,10 @@ fun ProfileSettingsSheet(
     val signedIn = library.cookieHeader.isNotBlank()
     val displayName = library.accountName.ifBlank { if (signedIn) "Akun YouTube Music" else "Mode Guest" }
     val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "D"
-    var category by rememberSaveable { mutableIntStateOf(0) } // 0=Audio, 1=Tema, 2=Sistem, 3=Akun, 4=Update
+    var category by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 4)) } // 0=Audio, 1=Tema, 2=Sistem, 3=Akun, 4=Update
+    LaunchedEffect(initialTab) {
+        if (initialTab in 0..4) category = initialTab
+    }
 
     Box(
         modifier = Modifier
@@ -309,9 +320,16 @@ fun ProfileSettingsSheet(
                                     currentTrack = currentTrack,
                                     mixState = mixState,
                                     mixCandidates = mixCandidates,
+                                    onSearchTracks = onSearchMixTracks,
                                     onStartMix = onStartMix,
                                     onCancelMix = onCancelMix,
                                     onMixBlendChange = onMixBlendChange,
+                                    onStageMixTarget = onStageMixTarget,
+                                    onSetAutoMixEnabled = onSetAutoMixEnabled,
+                                    onSetAutoMixSmart = onSetAutoMixSmart,
+                                    onSetDefaultMixTiming = onSetDefaultMixTiming,
+                                    onSaveCustomMixRule = onSaveCustomMixRule,
+                                    onRemoveCustomMixRule = onRemoveCustomMixRule,
                                     onSetTransitionMode = onSetTransitionMode,
                                     onSetAutomixSecs = onSetAutomixSecs,
                                     onSetEqPreset = onSetEqPreset,

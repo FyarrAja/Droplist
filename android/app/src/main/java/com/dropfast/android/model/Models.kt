@@ -174,6 +174,16 @@ enum class TransitionMode(val label: String, val defaultSecs: Int) {
 }
 
 @Serializable
+data class CustomMixRule(
+    val autoMode: Boolean = true,
+    val mode: TransitionMode = TransitionMode.SMOOTH,
+    val durationSecs: Int = 6,
+    val cueInSecs: Int = 0,
+    val outroOffsetSecs: Int = 0,
+    val targetTrack: TrackItem? = null
+)
+
+@Serializable
 data class PersistedLibrary(
     val liked: List<TrackItem> = emptyList(),
     val history: List<TrackItem> = emptyList(),
@@ -201,6 +211,11 @@ data class PersistedLibrary(
     val soundBypass: Boolean = false,
     val transitionMode: TransitionMode = TransitionMode.SMOOTH,
     val automixSecs: Int = 6,
+    val autoMixEnabled: Boolean = true,
+    val autoMixSmart: Boolean = true,
+    val mixCueInSecs: Int = 0,
+    val mixOutroOffsetSecs: Int = 0,
+    val customMixRules: Map<String, CustomMixRule> = emptyMap(),
     val accentTheme: AccentTheme = AccentTheme.PEARL,
     val lyricStyle: LyricStyle = LyricStyle.KINETIC,
     val blockAiMusic: Boolean = true,

@@ -164,7 +164,7 @@ class DropfastPlaybackService : MediaSessionService() {
     }
 
     @OptIn(UnstableApi::class)
-    fun startDeckB(url: String, initialVol: Float) {
+    fun startDeckB(url: String, initialVol: Float, startPosMs: Long = 0L) {
         stopDeckB()
         val factory = httpFactory ?: return
         val audioAttrs = AudioAttributes.Builder()
@@ -176,6 +176,9 @@ class DropfastPlaybackService : MediaSessionService() {
             .setAudioAttributes(audioAttrs, false)
             .build()
         exoB.setMediaItem(androidx.media3.common.MediaItem.fromUri(url))
+        if (startPosMs > 0L) {
+            exoB.seekTo(startPosMs)
+        }
         exoB.volume = initialVol.coerceIn(0f, 1f)
         exoB.prepare()
         exoB.play()

@@ -1,6 +1,25 @@
 package com.dropfast.android.data
 
+import com.dropfast.android.model.CustomMixRule
+import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.TrackItem
+import com.dropfast.android.model.TransitionMode
+
+enum class TrackVibe(val label: String) {
+    CLUB("Club"),
+    CHILL("Chill"),
+    VOCAL("Vokal"),
+    HIPHOP("Ritme")
+}
+
+data class MixPlan(
+    val mode: TransitionMode,
+    val durationSecs: Int,
+    val cueInSecs: Int,
+    val outroOffsetSecs: Int,
+    val reason: String,
+    val isCustom: Boolean = false
+)
 
 enum class LanguageBucket {
     ENGLISH_GLOBAL,
@@ -142,4 +161,136 @@ fun smartShuffleUpcoming(current: TrackItem?, upcoming: List<TrackItem>): List<T
             variantTags(item.title).none { it !in seedVariants && it in setOf("remix", "dj", "jedag", "koplo", "dangdut", "nightcore", "slowed", "karaoke") }
     }
     return avoidConsecutiveArtists(matching.shuffled() + others.shuffled(), primaryArtist(current))
+}
+
+private val CLUB_VIBE_WORDS = listOf(
+    "remix", "dj", "edm", "house", "techno", "trance", "dubstep", "dnb", "breakbeat",
+    "funkot", "jedag", "sped up", "speed up", "nightcore", "hyperpop", "club", "bass",
+    "rave", "phunk", "phonk", "horeg", "party", "dance", "disco", "bounce"
+)
+
+private val CHILL_VIBE_WORDS = listOf(
+    "lofi", "lo-fi", "slowed", "acoustic", "piano", "instrumental", "ambient", "sleep",
+    "rain", "jazz", "bossa", "ballad", "sad", "calm", "soft", "gentle", "study", "chill",
+    "unplugged", "orchestral", "stripped"
+)
+
+private val HIPHOP_VIBE_WORDS = listOf(
+    "rap", "hip hop", "hip-hop", "trap", "drill", "freestyle", "cypher", "rock",
+    "metal", "punk", "hardcore", "grunge", "live"
+)
+
+fun detectTrackVibe(track: TrackItem): TrackVibe {
+    val hay = "${track.title} ${track.displayArtist} ${track.subtitle}".lowercase()
+    val hasWord = { marker: String ->
+        if (marker.contains(' ') || marker.contains('-')) hay.contains(marker)
+        else Regex("\\b${Regex.escape(marker)}\\b").containsMatchIn(hay)
+    }
+    return when {
+        CLUB_VIBE_WORDS.any(hasWord) -> TrackVibe.CLUB
+        CHILL_VIBE_WORDS.any(hasWord) -> TrackVibe.CHILL
+        HIPHOP_VIBE_WORDS.any(hasWord) -> TrackVibe.HIPHOP
+        else -> TrackVibe.VOCAL
+    }
+}
+
+private fun smartBasePlan(from: TrackItem, to: TrackItem): Triple<TransitionMode, Int, String> {
+    val vFrom = detectTrackVibe(from)
+    val vTo = detectTrackVibe(to)
+    val lFrom = detectLanguageBucket(from.title, from.displayArtist)
+    val lTo = detectLanguageBucket(to.title, to.displayArtist)
+    val sameArtist = artistTokens(from.displayArtist).any { it in artistTokens(to.displayArtist) }
+    return when {
+        vFrom == TrackVibe.CLUB && vTo == TrackVibe.CLUB -> Triple(TransitionMode.CLUB, 7, "Club · energi tinggi cocok")
+        vFrom == TrackVibe.CHILL || vTo == TrackVibe.CHILL -> Triple(TransitionMode.LOFI, 8, "Lo-Fi · transisi hangat lembut")
+        (vFrom == TrackVibe.CLUB && vTo != TrackVibe.CLUB) || (vFrom != TrackVibe.CLUB && vTo == TrackVibe.CLUB) ->
+            Triple(TransitionMode.QUICK, 3, "Cepat · transisi beda energi")
+        vFrom == TrackVibe.HIPHOP || vTo == TrackVibe.HIPHOP -> Triple(TransitionMode.QUICK, 3, "Cepat · cegah tabrakan ritme/vokal")
+        lFrom != lTo -> Triple(TransitionMode.QUICK, 3, "Cepat · beda bahasa")
+        sameArtist -> Triple(TransitionMode.SMOOTH, 6, "Halus · artis sama")
+        else -> Triple(TransitionMode.SMOOTH, 6, "Halus · vibe & bahasa cocok")
+    }
+}
+
+fun planSmartMix(from: TrackItem, to: TrackItem, library: PersistedLibrary): MixPlan {
+    val rule = library.customMixRules[from.videoId]
+    val (smartMode, smartSecs, smartReason) = smartBasePlan(from, to)
+    val fromSec = (from.parsedDurationMs() / 1000L).toInt()
+    val toSec = (to.parsedDurationMs() / 1000L).toInt()
+    val minSec = listOf(fromSec, toSec).filter { it > 0 }.minOrNull() ?: 180
+    val safeMaxSecs = (minSec * 0.12f).toInt().coerceIn(2, 12)
+
+    val mode: TransitionMode
+    val rawSecs: Int
+    val cueIn: Int
+    val outroOff: Int
+    val isCustom: Boolean
+    val reason: String
+
+    if (rule != null) {
+        isCustom = true
+        mode = if (rule.autoMode) smartMode else rule.mode
+        rawSecs = if (rule.autoMode) smartSecs else rule.durationSecs
+        cueIn = rule.cueInSecs.coerceIn(0, 45)
+        outroOff = rule.outroOffsetSecs.coerceIn(0, 20)
+        reason = if (rule.autoMode) "Kustom lagu · $smartReason" else "Kustom lagu · ${mode.label} ${rawSecs.coerceIn(2, 12)}s"
+    } else if (!library.autoMixSmart) {
+        isCustom = false
+        mode = library.transitionMode
+        rawSecs = library.automixSecs
+        cueIn = library.mixCueInSecs.coerceIn(0, 45)
+        outroOff = library.mixOutroOffsetSecs.coerceIn(0, 20)
+        reason = "Manual · ${mode.label} ${rawSecs.coerceIn(2, 12)}s"
+    } else {
+        isCustom = false
+        mode = smartMode
+        rawSecs = smartSecs
+        cueIn = library.mixCueInSecs.coerceIn(0, 45)
+        val smartOutro = when {
+            fromSec >= 200 -> 2
+            fromSec >= 150 -> 1
+            else -> 0
+        }
+        outroOff = if (library.mixOutroOffsetSecs > 0) library.mixOutroOffsetSecs.coerceIn(0, 20) else smartOutro
+        reason = "Otomatis · $smartReason"
+    }
+
+    val clampedSecs = rawSecs.coerceIn(2, safeMaxSecs)
+    return MixPlan(
+        mode = mode,
+        durationSecs = clampedSecs,
+        cueInSecs = if (toSec > 0) cueIn.coerceAtMost((toSec / 3).coerceAtLeast(0)) else cueIn,
+        outroOffsetSecs = if (fromSec > 0) outroOff.coerceAtMost((fromSec / 6).coerceAtLeast(0)) else outroOff,
+        reason = reason,
+        isCustom = isCustom
+    )
+}
+
+fun recommendMixTargets(from: TrackItem?, pool: List<TrackItem>, maxCount: Int = 16): List<Pair<TrackItem, String>> {
+    val curId = from?.videoId.orEmpty()
+    val unique = pool.filter { it.isSong && it.videoId != curId }.distinctBy { it.videoId }
+    if (from == null) return unique.take(maxCount).map { it to detectTrackVibe(it).label }
+    val fromVibe = detectTrackVibe(from)
+    val fromLang = detectLanguageBucket(from.title, from.displayArtist)
+    val fromArtists = artistTokens(from.displayArtist)
+    val fromVars = variantTags(from.title)
+    return unique.map { cand ->
+        val vibe = detectTrackVibe(cand)
+        val lang = detectLanguageBucket(cand.title, cand.displayArtist)
+        val sameArt = artistTokens(cand.displayArtist).any { it in fromArtists }
+        val varMismatch = variantTags(cand.title).any { it !in fromVars && it != "acoustic" }
+        var score = 0
+        if (vibe == fromVibe) score += 28
+        if (lang == fromLang) score += 22
+        if (sameArt) score += 10
+        if (varMismatch) score -= 24
+        val tag = when {
+            sameArt -> "Artis sama"
+            vibe == fromVibe && lang == fromLang -> "Cocok · ${vibe.label}"
+            vibe == fromVibe -> vibe.label
+            lang == fromLang -> "Sama bahasa"
+            else -> "Beda vibe"
+        }
+        Triple(cand, score, tag)
+    }.sortedByDescending { it.second }.take(maxCount).map { it.first to it.third }
 }

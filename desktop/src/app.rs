@@ -26,7 +26,7 @@ use crate::{APP_NAME, VERSION};
 use eframe::egui::{self, Key, Modifiers, PointerButton};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -147,6 +147,10 @@ fn default_one() -> f32 {
     1.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransitionMode {
     #[default]
@@ -178,11 +182,36 @@ impl TransitionMode {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomMixRule {
+    pub auto_mode: bool,
+    pub mode: TransitionMode,
+    pub duration_secs: u8,
+    pub cue_in_secs: u8,
+    pub outro_offset_secs: u8,
+    pub target_track: Option<Item>,
+}
+
+impl Default for CustomMixRule {
+    fn default() -> Self {
+        Self {
+            auto_mode: true,
+            mode: TransitionMode::Smooth,
+            duration_secs: 6,
+            cue_in_secs: 0,
+            outro_offset_secs: 0,
+            target_track: None,
+        }
+    }
+}
+
 pub struct ActiveMix {
     pub target: Item,
     pub started_at: Instant,
     pub total_ms: u64,
     pub mode: TransitionMode,
+    pub cue_in_ms: u64,
     pub swapped: bool,
 }
 
@@ -239,6 +268,16 @@ pub struct Saved {
     pub crossfade_secs: u8,
     #[serde(default)]
     pub transition_mode: TransitionMode,
+    #[serde(default = "default_true")]
+    pub auto_mix_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_mix_smart: bool,
+    #[serde(default)]
+    pub mix_cue_in_secs: u8,
+    #[serde(default)]
+    pub mix_outro_offset_secs: u8,
+    #[serde(default)]
+    pub mix_rules: BTreeMap<String, CustomMixRule>,
     pub lyric_style: LyricStyle,
     pub accent_theme: AccentTheme,
     pub quiz_best_score: u32,
@@ -375,6 +414,11 @@ impl Default for Saved {
             sound_8d: false,
             crossfade_secs: 6,
             transition_mode: TransitionMode::Smooth,
+            auto_mix_enabled: true,
+            auto_mix_smart: true,
+            mix_cue_in_secs: 0,
+            mix_outro_offset_secs: 0,
+            mix_rules: BTreeMap::new(),
             lyric_style: LyricStyle::Stacked,
             accent_theme: AccentTheme::Pearl,
             quiz_best_score: 0,
@@ -561,6 +605,13 @@ pub enum Action {
     SetCustomEqBand(usize, f32),
     ResetCustomEq,
     SetMixMode(TransitionMode),
+    SetAutoMixEnabled(bool),
+    SetAutoMixSmart(bool),
+    SetMixCueIn(u8),
+    SetMixOutroOffset(u8),
+    SetMixSearchQuery(String),
+    SaveMixRule(String, CustomMixRule),
+    RemoveMixRule(String),
     MixSelectTarget(Option<Item>),
     MixStart(Item),
     MixCancel,
@@ -647,6 +698,7 @@ enum Event {
     ListenCreated(Result<(String, String, String, RoomState, String, Option<String>), String>),
     ListenJoined(Result<(String, String, RoomState), String>),
     ListenSynced(Result<RoomState, String>),
+    MixSearchDone(u64, Vec<Item>),
 }
 
 #[cfg(feature = "capture")]
@@ -770,6 +822,10 @@ pub struct App {
     faded_track: Option<String>,
     pub mix_target: Option<Item>,
     pub mix_active: Option<ActiveMix>,
+    pub mix_search_query: String,
+    pub mix_search_results: Vec<Item>,
+    pub mix_search_busy: bool,
+    mix_search_epoch: u64,
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
@@ -970,6 +1026,10 @@ impl App {
             faded_track: None,
             mix_target: None,
             mix_active: None,
+            mix_search_query: String::new(),
+            mix_search_results: Vec::new(),
+            mix_search_busy: false,
+            mix_search_epoch: 0,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
@@ -1889,6 +1949,12 @@ impl App {
                     self.updating = false;
                     self.update_status = format!("The update did not install: {reason}");
                 }
+                Event::MixSearchDone(epoch, hits) => {
+                    if epoch == self.mix_search_epoch {
+                        self.mix_search_busy = false;
+                        self.mix_search_results = hits;
+                    }
+                }
                 Event::ListenCreated(res) => {
                     self.listen.busy = false;
                     match res {
@@ -2499,7 +2565,8 @@ impl App {
                 playback.player.set_orbit_8d(enabled);
             }
             Action::SetCrossfadeSecs(secs) => {
-                self.saved.crossfade_secs = secs.min(12);
+                self.saved.crossfade_secs = secs.clamp(2, 12);
+                self.saved.auto_mix_smart = false;
             }
             Action::SetCustomEqBand(idx, db) => {
                 if let Some(slot) = self.saved.custom_eq_gains.get_mut(idx) {
@@ -2518,19 +2585,90 @@ impl App {
             Action::SetMixMode(mode) => {
                 self.saved.transition_mode = mode;
                 self.saved.crossfade_secs = mode.default_secs();
+                self.saved.auto_mix_smart = false;
+            }
+            Action::SetAutoMixEnabled(enabled) => {
+                self.saved.auto_mix_enabled = enabled;
+                if !enabled {
+                    self.faded_track = None;
+                }
+            }
+            Action::SetAutoMixSmart(enabled) => {
+                self.saved.auto_mix_smart = enabled;
+            }
+            Action::SetMixCueIn(secs) => {
+                self.saved.mix_cue_in_secs = secs.min(45);
+            }
+            Action::SetMixOutroOffset(secs) => {
+                self.saved.mix_outro_offset_secs = secs.min(20);
+            }
+            Action::SetMixSearchQuery(q) => {
+                self.mix_search_query = q.clone();
+                self.mix_search_epoch = self.mix_search_epoch.wrapping_add(1);
+                let trimmed = q.trim().to_owned();
+                if trimmed.len() < 2 {
+                    self.mix_search_results.clear();
+                    self.mix_search_busy = false;
+                } else {
+                    let epoch = self.mix_search_epoch;
+                    self.mix_search_busy = true;
+                    self.background(move |yt| {
+                        let hits = yt
+                            .search(&trimmed)
+                            .map(|p| {
+                                p.sections
+                                    .into_iter()
+                                    .flat_map(|s| s.items)
+                                    .filter(|it| it.is_song())
+                                    .take(16)
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        Some(Event::MixSearchDone(epoch, hits))
+                    });
+                }
+            }
+            Action::SaveMixRule(video_id, mut rule) => {
+                if !video_id.is_empty() {
+                    rule.duration_secs = rule.duration_secs.clamp(2, 12);
+                    rule.cue_in_secs = rule.cue_in_secs.min(45);
+                    rule.outro_offset_secs = rule.outro_offset_secs.min(20);
+                    self.saved.mix_rules.insert(video_id, rule);
+                    self.faded_track = None;
+                }
+            }
+            Action::RemoveMixRule(video_id) => {
+                self.saved.mix_rules.remove(&video_id);
+                self.faded_track = None;
             }
             Action::MixSelectTarget(item) => {
                 self.mix_target = item;
             }
             Action::MixStart(target) => {
-                let dur_secs = self.saved.crossfade_secs.clamp(2, 12) as u64;
-                let total_ms = dur_secs * 1000;
+                let (mode, dur_secs, cue_in_secs) = if let Some(cur) = self.now_playing() {
+                    let rule = self.saved.mix_rules.get(&cur.video_id);
+                    let plan = playback::plan_smart_mix(
+                        cur,
+                        &target,
+                        self.saved.auto_mix_smart,
+                        self.saved.transition_mode,
+                        self.saved.crossfade_secs,
+                        self.saved.mix_cue_in_secs,
+                        self.saved.mix_outro_offset_secs,
+                        rule,
+                    );
+                    (plan.mode, plan.duration_secs, plan.cue_in_secs)
+                } else {
+                    (self.saved.transition_mode, self.saved.crossfade_secs.clamp(2, 12), self.saved.mix_cue_in_secs.min(45))
+                };
+                let total_ms = dur_secs as u64 * 1000;
                 self.mix_target = Some(target.clone());
                 self.mix_active = Some(ActiveMix {
                     target,
                     started_at: Instant::now(),
                     total_ms,
-                    mode: self.saved.transition_mode,
+                    mode,
+                    cue_in_ms: cue_in_secs as u64 * 1000,
                     swapped: false,
                 });
                 playback.player.fade_out(Duration::from_millis((total_ms / 2).max(600)));
@@ -3864,6 +4002,9 @@ impl eframe::App for App {
                 } else {
                     let _ = playback.play(vec![active.target.clone()], 0);
                 }
+                if active.cue_in_ms > 0 {
+                    playback.player.seek(active.cue_in_ms);
+                }
                 playback.player.restore_level();
             }
             if elapsed < active.total_ms {
@@ -3872,16 +4013,55 @@ impl eframe::App for App {
             } else {
                 playback.player.set_filter(self.saved.sound_filter);
             }
-        } else if self.saved.crossfade_secs > 0 && self.playing() {
+        } else if self.saved.auto_mix_enabled && self.playing() && self.saved.repeat != Repeat::One {
             let dur = self.player.duration_ms();
             let pos = self.player.position_ms();
-            let fade_ms = self.saved.crossfade_secs as u64 * 1000;
-            if let Some(cur_id) = self.saved.current.and_then(|i| self.saved.queue.get(i)).map(|it| it.video_id.clone()) {
-                if self.faded_track.as_deref() != Some(cur_id.as_str()) {
-                    if dur > fade_ms + 4000 && pos + fade_ms >= dur && dur > pos + 200 {
-                        playback.player.fade_out(Duration::from_millis(dur - pos));
-                        self.faded_track = Some(cur_id);
-                    } else if self.faded_track.is_some() {
+            if let Some(cur) = self.saved.current.and_then(|i| self.saved.queue.get(i)).cloned() {
+                let rule = self.saved.mix_rules.get(&cur.video_id).cloned();
+                let next_target = rule
+                    .as_ref()
+                    .and_then(|r| r.target_track.clone())
+                    .filter(|t| t.is_song() && t.video_id != cur.video_id)
+                    .or_else(|| self.mix_target.clone().filter(|t| t.is_song() && t.video_id != cur.video_id))
+                    .or_else(|| {
+                        let next_i = self.saved.current.map_or(0, |i| i + 1);
+                        self.saved.queue.get(next_i).cloned().or_else(|| {
+                            (self.saved.repeat == Repeat::All && self.saved.queue.len() > 1)
+                                .then(|| self.saved.queue.first().cloned())
+                                .flatten()
+                        })
+                    })
+                    .filter(|t| t.is_song() && t.video_id != cur.video_id);
+                if let Some(target) = next_target {
+                    let plan = playback::plan_smart_mix(
+                        &cur,
+                        &target,
+                        self.saved.auto_mix_smart,
+                        self.saved.transition_mode,
+                        self.saved.crossfade_secs,
+                        self.saved.mix_cue_in_secs,
+                        self.saved.mix_outro_offset_secs,
+                        rule.as_ref(),
+                    );
+                    let lead_ms = ((plan.duration_secs as u64 + plan.outro_offset_secs as u64).clamp(2, 28) * 1000)
+                        .min(dur / 4);
+                    if dur > 20_000 && pos >= 5_000 && dur.saturating_sub(pos) <= lead_ms {
+                        if self.faded_track.as_deref() != Some(cur.video_id.as_str()) {
+                            self.faded_track = Some(cur.video_id.clone());
+                            let total_ms = plan.duration_secs as u64 * 1000;
+                            self.mix_active = Some(ActiveMix {
+                                target,
+                                started_at: Instant::now(),
+                                total_ms,
+                                mode: plan.mode,
+                                cue_in_ms: plan.cue_in_secs as u64 * 1000,
+                                swapped: false,
+                            });
+                            self.mix_target = None;
+                            playback.player.fade_out(Duration::from_millis((total_ms / 2).max(600)));
+                            ctx.request_repaint_after(Duration::from_millis(50));
+                        }
+                    } else if self.faded_track.is_some() && dur.saturating_sub(pos) > lead_ms + 2500 {
                         playback.player.restore_level();
                         self.faded_track = None;
                     }
@@ -4250,6 +4430,10 @@ impl App {
             faded_track: None,
             mix_target: None,
             mix_active: None,
+            mix_search_query: String::new(),
+            mix_search_results: Vec::new(),
+            mix_search_busy: false,
+            mix_search_epoch: 0,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: Vec::new(),
