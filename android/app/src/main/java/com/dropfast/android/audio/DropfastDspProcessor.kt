@@ -170,6 +170,8 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     @Volatile private var desiredHighShelfDb: Float = 0f
     @Volatile private var desiredHighShelfHz: Float = DEFAULT_HIGH_SHELF_HZ
     @Volatile private var desiredPreampDb: Float = 0f
+    @Volatile private var desiredPreampTrimDb: Float = 0f
+    @Volatile private var desiredBalance: Float = 0f
     @Volatile private var desiredBassBoost: Boolean = false
     @Volatile private var desiredBassScale: Float = 0.4f
     @Volatile private var desiredSpatial: Boolean = false
@@ -181,6 +183,11 @@ class DropfastDspProcessor : BaseAudioProcessor() {
     @Volatile private var desiredOrbit8d: Boolean = false
     @Volatile private var desiredBypass: Boolean = false
     @Volatile private var dirty: Boolean = true
+    @Volatile var peakL: Float = 0f
+        private set
+    @Volatile var peakR: Float = 0f
+        private set
+    private var rngState: Long = 0x5DEECE66DL
 
     private var bands: Array<Biquad> = Array(10) { Biquad.IDENTITY }
     private var lowShelf: Biquad = Biquad.IDENTITY
@@ -283,6 +290,8 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         highShelfDb: Float = 0f,
         highShelfHz: Float = DEFAULT_HIGH_SHELF_HZ,
         preampDb: Float = 0f,
+        preampTrimDb: Float = 0f,
+        balance: Float = 0f,
         bassBoost: Boolean = false,
         bassStrength: Int = 400,
         spatialAudio: Boolean = false,
@@ -300,6 +309,8 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         desiredHighShelfDb = highShelfDb.coerceIn(-12f, 12f)
         desiredHighShelfHz = highShelfHz.coerceIn(3500f, 16000f)
         desiredPreampDb = preampDb.coerceIn(-6f, 6f)
+        desiredPreampTrimDb = preampTrimDb.coerceIn(-6f, 6f)
+        desiredBalance = balance.coerceIn(-1f, 1f)
         desiredBassBoost = bassBoost
         desiredBassScale = (bassStrength.coerceIn(0, 1000) / 1000f).coerceIn(0f, 1f)
         desiredSpatial = spatialAudio
@@ -318,11 +329,20 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         if (desiredBassBoost || desiredSpatial || desiredAutoAdaptive || desiredLofi || desiredOrbit8d) return false
         if (desiredReverb >= 0.01f || desiredFilterOpen < 0.99f) return false
         if (abs(desiredLowShelfDb) >= 0.05f || abs(desiredHighShelfDb) >= 0.05f) return false
+        if (abs(desiredPreampTrimDb) >= 0.05f || abs(desiredBalance) >= 0.01f) return false
         val g = desiredBandsDb
         for (v in g) {
             if (abs(v) >= 0.05f) return false
         }
         return true
+    }
+
+    private fun tpdfDither(): Double {
+        rngState = rngState * 6364136223846793005L + 1442695040888963407L
+        val r1 = ((rngState ushr 40).toInt() and 0xFFFFFF) / 16777216.0
+        rngState = rngState * 6364136223846793005L + 1442695040888963407L
+        val r2 = ((rngState ushr 40).toInt() and 0xFFFFFF) / 16777216.0
+        return (r1 - r2) * 0.5 / 32768.0
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -408,7 +428,7 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         analyzeHigh = Biquad.highPass(sr, 3200.0)
 
         val headroomDb = computeHeadroomDb(combinedList, lsDb, desiredLowShelfHz, desiredHighShelfDb, desiredHighShelfHz, sr)
-        val totalDb = (minOf(desiredPreampDb, 0f) + headroomDb).coerceIn(-18f, 0f)
+        val totalDb = (minOf(desiredPreampDb, 0f) + headroomDb + desiredPreampTrimDb).coerceIn(-18f, 6f)
         targetPreampLin = 10.0.pow(totalDb / 20.0)
         dirty = false
     }
@@ -417,6 +437,27 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
         if (isEffectivelyPure()) {
+            val ch = inputAudioFormat.channelCount.coerceAtLeast(1)
+            val enc = inputAudioFormat.encoding
+            val startPos = inputBuffer.position()
+            var pL = 0f
+            var pR = 0f
+            val frames = if (enc == C.ENCODING_PCM_FLOAT) remaining / (4 * ch) else remaining / (2 * ch)
+            val stride = (frames / 96).coerceAtLeast(1)
+            var fi = 0
+            while (fi < frames) {
+                val byteOff = startPos + fi * ch * (if (enc == C.ENCODING_PCM_FLOAT) 4 else 2)
+                val vL = if (enc == C.ENCODING_PCM_FLOAT) abs(inputBuffer.getFloat(byteOff)) else abs(inputBuffer.getShort(byteOff).toInt() / 32768f)
+                if (vL > pL) pL = vL
+                if (ch >= 2) {
+                    val rOff = byteOff + (if (enc == C.ENCODING_PCM_FLOAT) 4 else 2)
+                    val vR = if (enc == C.ENCODING_PCM_FLOAT) abs(inputBuffer.getFloat(rOff)) else abs(inputBuffer.getShort(rOff).toInt() / 32768f)
+                    if (vR > pR) pR = vR
+                } else pR = pL
+                fi += stride
+            }
+            peakL = pL.coerceIn(0f, 1.2f)
+            peakR = pR.coerceIn(0f, 1.2f)
             val out = replaceOutputBuffer(remaining)
             out.put(inputBuffer)
             out.flip()
@@ -433,6 +474,10 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         val rmsCoeff = 1.0 - exp(-1.0 / (RMS_TIME_S * sr))
         val adaptInterval = (sr * 0.18).toInt().coerceAtLeast(2048)
         val spatial = desiredSpatial && ch == 2 && !isSpeakerOutput
+        val bal = desiredBalance.coerceIn(-1f, 1f).toDouble()
+        val balActive = ch == 2 && abs(bal) >= 0.01
+        val balGl = if (bal > 0.0) 1.0 - bal else 1.0
+        val balGr = if (bal < 0.0) 1.0 + bal else 1.0
         val adaptive = desiredAutoAdaptive
         val reverbWet = desiredReverb.toDouble()
         val applyLp = desiredLofi || desiredFilterOpen < 0.99f
@@ -441,6 +486,8 @@ class DropfastDspProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(remaining)
         val frames = if (enc == C.ENCODING_PCM_FLOAT) remaining / (4 * ch) else remaining / (2 * ch)
         val frameSamples = DoubleArray(ch)
+        var maxL = 0.0
+        var maxR = 0.0
 
         for (f in 0 until frames) {
             smoothPreampLin += gainSmooth * (targetPreampLin - smoothPreampLin)
@@ -542,6 +589,11 @@ class DropfastDspProcessor : BaseAudioProcessor() {
                 frameSamples[1] = dryR * dryAmt + wetR * wetAmt
             }
 
+            if (balActive) {
+                frameSamples[0] *= balGl
+                frameSamples[1] *= balGr
+            }
+
             var peak = 0.0
             for (c in 0 until ch) {
                 val a = abs(frameSamples[c])
@@ -553,13 +605,19 @@ class DropfastDspProcessor : BaseAudioProcessor() {
 
             for (c in 0 until ch) {
                 val y = (frameSamples[c] * limGain).coerceIn(-0.99, 0.99)
+                val a = abs(y)
+                if (c == 0 && a > maxL) maxL = a
+                if (c == 1 && a > maxR) maxR = a
                 if (enc == C.ENCODING_PCM_FLOAT) {
                     out.putFloat(y.toFloat())
                 } else {
-                    out.putShort((y * 32767.0).toInt().coerceIn(-32767, 32767).toShort())
+                    val dithered = (y + tpdfDither()).coerceIn(-0.9999, 0.9999)
+                    out.putShort((dithered * 32767.0).toInt().coerceIn(-32767, 32767).toShort())
                 }
             }
         }
+        peakL = maxL.toFloat().coerceIn(0f, 1.2f)
+        peakR = (if (ch >= 2) maxR else maxL).toFloat().coerceIn(0f, 1.2f)
         out.flip()
     }
 

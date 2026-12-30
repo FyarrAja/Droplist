@@ -97,9 +97,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Audio lebih bersih: default EQ diubah ke Flat dengan true bit-clean bypass (tanpa HPF, widening, atau limiter saat Flat) dan true headroom penuh",
-    "Upgrade ke EQ 10-band ISO (31 Hz-16 kHz) dengan migrasi otomatis dari save 5/7-band lama",
-    "Kontrol Low Shelf & High Shelf terpisah (Gain dB + Cutoff Hz) dengan kurva biquad gabungan real-time dan proteksi speaker lebih lembut"
+    "Studio Fidelity: resampler 4-point Catmull-Rom (Desktop), TPDF dither 16-bit saat DSP aktif (Android), dan peak meter L/R real-time",
+    "Saved Custom EQ Presets: simpan, terapkan, dan hapus hingga 8 racikan EQ 10-band + Low/High Shelf + Preamp Trim (ikut backup JSON)",
+    "Kontrol Presisi: Output Preamp Trim (-6..+6 dB), Stereo Balance L/R, dan panel Slider 10-Band lipat (0.1 dB)"
 )
 
 @Composable
@@ -129,6 +129,11 @@ fun ProfileSettingsSheet(
     onSetLowShelf: (Float, Float) -> Unit = { _, _ -> },
     onSetHighShelf: (Float, Float) -> Unit = { _, _ -> },
     onResetEqFlat: () -> Unit = {},
+    onSetPreampTrim: (Float) -> Unit = {},
+    onSetStereoBalance: (Float) -> Unit = {},
+    onSaveEqPreset: (String) -> Unit = {},
+    onApplyEqPreset: (Int) -> Unit = {},
+    onDeleteEqPreset: (Int) -> Unit = {},
     onSetBassBoost: (Boolean, Int) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetSoundBypass: (Boolean) -> Unit = {},
@@ -312,6 +317,11 @@ fun ProfileSettingsSheet(
                                     onSetLowShelf = onSetLowShelf,
                                     onSetHighShelf = onSetHighShelf,
                                     onResetEqFlat = onResetEqFlat,
+                                    onSetPreampTrim = onSetPreampTrim,
+                                    onSetStereoBalance = onSetStereoBalance,
+                                    onSaveEqPreset = onSaveEqPreset,
+                                    onApplyEqPreset = onApplyEqPreset,
+                                    onDeleteEqPreset = onDeleteEqPreset,
                                     onSetBassBoost = onSetBassBoost,
                                     onSetSpatialAudio = onSetSpatialAudio,
                                     onSetSoundBypass = onSetSoundBypass,

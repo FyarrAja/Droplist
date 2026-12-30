@@ -27,6 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
@@ -34,13 +37,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dropfast.android.audio.DropfastDspProcessor
+import com.dropfast.android.audio.DropfastPlaybackService
 import com.dropfast.android.model.DEFAULT_HIGH_SHELF_HZ
 import com.dropfast.android.model.DEFAULT_LOW_SHELF_HZ
 import com.dropfast.android.model.EQ_BAND_FREQS
@@ -412,6 +419,11 @@ fun MixEqStudio(
     onSetLowShelf: (Float, Float) -> Unit = { _, _ -> },
     onSetHighShelf: (Float, Float) -> Unit = { _, _ -> },
     onResetEqFlat: () -> Unit = { onSetEqPreset(EqPreset.FLAT) },
+    onSetPreampTrim: (Float) -> Unit = {},
+    onSetStereoBalance: (Float) -> Unit = {},
+    onSaveEqPreset: (String) -> Unit = {},
+    onApplyEqPreset: (Int) -> Unit = {},
+    onDeleteEqPreset: (Int) -> Unit = {},
     onSetBassBoost: (Boolean, Int) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetSoundBypass: (Boolean) -> Unit,
@@ -424,6 +436,18 @@ fun MixEqStudio(
 ) {
     var studioTab by rememberSaveable { mutableIntStateOf(0) }
     var activeBand by remember { mutableStateOf<Int?>(null) }
+    var slidersExpanded by rememberSaveable { mutableStateOf(false) }
+    var presetDraft by rememberSaveable { mutableStateOf("") }
+    var meterL by remember { mutableFloatStateOf(0f) }
+    var meterR by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val (pl, pr) = DropfastPlaybackService.instance?.peakLR() ?: (0f to 0f)
+            meterL = if (pl > meterL) pl else meterL * 0.78f
+            meterR = if (pr > meterR) pr else meterR * 0.78f
+            delay(85)
+        }
+    }
 
     val activeBands = library.resolvedBands10()
     val bassOverlay = floatArrayOf(3.0f, 2.2f, 1.0f, -0.5f, 0f, 0f, 0f, 0f, 0f, 0f)
@@ -436,8 +460,10 @@ fun MixEqStudio(
     val eqActive = effectiveBands.any { abs(it) >= 0.05f } ||
         abs(library.eqLowShelfDb) >= 0.05f ||
         abs(library.eqHighShelfDb) >= 0.05f ||
+        abs(library.eqPreampTrimDb) >= 0.05f ||
         library.eqPreset == EqPreset.AUTO
     val fxActive = library.spatialAudio ||
+        abs(library.stereoBalance) >= 0.01f ||
         library.soundReverb >= 0.01f ||
         library.soundFilter < 0.99f ||
         library.soundLofi ||
@@ -564,6 +590,76 @@ fun MixEqStudio(
                         }
                     }
 
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("L" to meterL, "R" to meterR).forEach { (ch, pk) ->
+                            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(ch, fontSize = 8.5.sp, color = DropfastColors.Faint, fontWeight = FontWeight.SemiBold)
+                                Box(modifier = Modifier.weight(1f).height(4.dp).clip(CircleShape).background(Color(0x1CFFFFFF))) {
+                                    val frac = pk.coerceIn(0f, 1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(frac)
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(if (frac > 0.94f) Color(0xFFF06E6E) else DropfastColors.Accent)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlassInput(
+                            value = presetDraft,
+                            onValueChange = { presetDraft = it },
+                            placeholder = "Simpan preset (cth: TWS Bass)",
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(DropfastColors.Accent.copy(alpha = 0.22f))
+                                .border(0.7.dp, DropfastColors.Accent.copy(alpha = 0.6f), CircleShape)
+                                .clickable {
+                                    onSaveEqPreset(presetDraft)
+                                    presetDraft = ""
+                                }
+                                .padding(horizontal = 13.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("+ Save", fontSize = 10.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (library.savedEqPresets.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            library.savedEqPresets.forEachIndexed { idx, p ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0x1AFFFFFF))
+                                        .border(0.7.dp, Color(0x2AFFFFFF), CircleShape)
+                                        .clickable { onApplyEqPreset(idx) }
+                                        .padding(start = 11.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(p.name, fontSize = 10.5.sp, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 1)
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        null,
+                                        tint = DropfastColors.Faint,
+                                        modifier = Modifier.size(14.dp).clickable { onDeleteEqPreset(idx) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     InteractiveEqCanvas(
                         gains = effectiveBands,
                         lowShelfDb = library.eqLowShelfDb,
@@ -595,6 +691,55 @@ fun MixEqStudio(
                             onChange = onSetHighShelf,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0x2808090F))
+                            .border(0.7.dp, Color(0x1EFFFFFF), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val balTxt = when {
+                            abs(library.stereoBalance) < 0.02f -> "Center"
+                            library.stereoBalance < 0f -> "L ${(-library.stereoBalance * 100).toInt()}%"
+                            else -> "R ${(library.stereoBalance * 100).toInt()}%"
+                        }
+                        LabeledSliderRow("Preamp Trim", "${fmtDb(library.eqPreampTrimDb)} dB", library.eqPreampTrimDb, -6f..6f, onSetPreampTrim)
+                        LabeledSliderRow("Stereo Balance", balTxt, library.stereoBalance, -1f..1f, onSetStereoBalance)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x16FFFFFF))
+                            .border(0.6.dp, Color(0x20FFFFFF), RoundedCornerShape(12.dp))
+                            .clickable { slidersExpanded = !slidersExpanded }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Slider Presisi 10-Band (0.1 dB)", fontSize = 11.sp, color = if (slidersExpanded) DropfastColors.Accent else DropfastColors.Muted, fontWeight = FontWeight.SemiBold)
+                        Icon(if (slidersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = DropfastColors.Muted, modifier = Modifier.size(18.dp))
+                    }
+                    if (slidersExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0x2408090F))
+                                .border(0.6.dp, Color(0x1CFFFFFF), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            EQ_BAND_LABELS.forEachIndexed { idx, lbl ->
+                                val v = activeBands.getOrElse(idx) { 0f }
+                                LabeledSliderRow("$lbl Hz", "${fmtDb(v)} dB", v, -12f..12f) { onSetCustomBand(idx, it) }
+                            }
+                        }
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

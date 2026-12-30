@@ -226,6 +226,35 @@ impl SoundStyle {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedEqPreset {
+    pub name: String,
+    #[serde(default = "default_zero_gains")]
+    pub gains: [f32; EQ_BANDS],
+    #[serde(default)]
+    pub low_shelf_db: f32,
+    #[serde(default = "default_ls_hz")]
+    pub low_shelf_hz: f32,
+    #[serde(default)]
+    pub high_shelf_db: f32,
+    #[serde(default = "default_hs_hz")]
+    pub high_shelf_hz: f32,
+    #[serde(default)]
+    pub preamp_trim_db: f32,
+}
+
+fn default_zero_gains() -> [f32; EQ_BANDS] {
+    [0.0; EQ_BANDS]
+}
+
+fn default_ls_hz() -> f32 {
+    DEFAULT_LOW_SHELF_HZ
+}
+
+fn default_hs_hz() -> f32 {
+    DEFAULT_HIGH_SHELF_HZ
+}
+
 #[derive(Clone, Copy)]
 struct SoundFx {
     preset: EqPreset,
@@ -234,6 +263,8 @@ struct SoundFx {
     low_shelf_hz: f32,
     high_shelf_db: f32,
     high_shelf_hz: f32,
+    preamp_trim_db: f32,
+    balance: f32,
     bass_boost: bool,
     spatial: bool,
     bypass: bool,
@@ -545,6 +576,7 @@ struct AudioDsp {
     low_shelf_hz: f32,
     high_shelf_db: f32,
     high_shelf_hz: f32,
+    preamp_trim_db: f32,
     bass_boost: bool,
     rate: u32,
     channels: u16,
@@ -574,6 +606,7 @@ struct AudioDsp {
     orbit_phase: f64,
     resample_pos: f64,
     prev_frame: [f32; 2],
+    prev_frame2: [f32; 2],
     out_buf: Vec<f32>,
 }
 
@@ -586,6 +619,7 @@ impl Default for AudioDsp {
             low_shelf_hz: DEFAULT_LOW_SHELF_HZ,
             high_shelf_db: 0.0,
             high_shelf_hz: DEFAULT_HIGH_SHELF_HZ,
+            preamp_trim_db: 0.0,
             bass_boost: false,
             rate: 0,
             channels: 0,
@@ -615,13 +649,14 @@ impl Default for AudioDsp {
             orbit_phase: 0.0,
             resample_pos: 0.0,
             prev_frame: [0.0; 2],
+            prev_frame2: [0.0; 2],
             out_buf: Vec::new(),
         }
     }
 }
 
 impl AudioDsp {
-    fn set_bands(&mut self, gains: [f32; EQ_BANDS], low_shelf_db: f32, low_shelf_hz: f32, high_shelf_db: f32, high_shelf_hz: f32, bass_boost: bool) {
+    fn set_bands(&mut self, gains: [f32; EQ_BANDS], low_shelf_db: f32, low_shelf_hz: f32, high_shelf_db: f32, high_shelf_hz: f32, preamp_trim_db: f32, bass_boost: bool) {
         let mut combined = gains;
         if bass_boost {
             for (g, add) in combined.iter_mut().zip(BASS_BOOST_ADD) {
@@ -631,8 +666,9 @@ impl AudioDsp {
         let sr = self.rate.max(1) as f32;
         let ls_hz = low_shelf_hz.clamp(40.0, 250.0);
         let hs_hz = high_shelf_hz.clamp(3500.0, 16000.0);
-        let preamp_db = compute_headroom_db(combined, low_shelf_db, ls_hz, high_shelf_db, hs_hz, sr);
-        self.preamp = 10f32.powf(preamp_db / 20.0);
+        let headroom_db = compute_headroom_db(combined, low_shelf_db, ls_hz, high_shelf_db, hs_hz, sr);
+        let total_db = (headroom_db + preamp_trim_db.clamp(-6.0, 6.0)).clamp(-18.0, 6.0);
+        self.preamp = 10f32.powf(total_db / 20.0);
         self.sub_hp = Biquad::highpass(sr, SUBSONIC_HP_HZ, std::f32::consts::FRAC_1_SQRT_2);
         self.side_hp = Biquad::highpass(sr, SPATIAL_MONO_HZ, std::f32::consts::FRAC_1_SQRT_2);
         self.filters = std::array::from_fn(|i| Biquad::peaking(sr, EQ_FREQS[i], EQ_QS[i], combined[i]));
@@ -660,6 +696,7 @@ impl AudioDsp {
         low_shelf_hz: f32,
         high_shelf_db: f32,
         high_shelf_hz: f32,
+        preamp_trim_db: f32,
         bass_boost: bool,
         rate: u32,
         channels: u16,
@@ -668,7 +705,8 @@ impl AudioDsp {
         let same_shelf = (self.low_shelf_db - low_shelf_db).abs() < 0.01
             && (self.low_shelf_hz - low_shelf_hz).abs() < 0.5
             && (self.high_shelf_db - high_shelf_db).abs() < 0.01
-            && (self.high_shelf_hz - high_shelf_hz).abs() < 1.0;
+            && (self.high_shelf_hz - high_shelf_hz).abs() < 1.0
+            && (self.preamp_trim_db - preamp_trim_db).abs() < 0.02;
         if self.rate != rate || self.channels != channels {
             self.sub_state = [BiquadState::default(); 2];
             self.side_state = BiquadState::default();
@@ -704,9 +742,10 @@ impl AudioDsp {
         self.low_shelf_hz = low_shelf_hz;
         self.high_shelf_db = high_shelf_db;
         self.high_shelf_hz = high_shelf_hz;
+        self.preamp_trim_db = preamp_trim_db;
         self.bass_boost = bass_boost;
         let gains = if preset == EqPreset::Custom { custom_gains } else { preset.profile().0 };
-        self.set_bands(gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, bass_boost);
+        self.set_bands(gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, preamp_trim_db, bass_boost);
     }
 
     fn adapt_auto(&mut self, samples: &[f32], ch: usize, bass_boost: bool) {
@@ -773,7 +812,7 @@ impl AudioDsp {
             self.auto_gains[i] = next;
         }
         if max_delta >= 0.08 {
-            self.set_bands(self.auto_gains, self.low_shelf_db, self.low_shelf_hz, self.high_shelf_db, self.high_shelf_hz, bass_boost);
+            self.set_bands(self.auto_gains, self.low_shelf_db, self.low_shelf_hz, self.high_shelf_db, self.high_shelf_hz, self.preamp_trim_db, bass_boost);
         }
     }
 
@@ -792,14 +831,36 @@ impl AudioDsp {
         bass_boost: bool,
         spatial: bool,
     ) {
+        self.process_ext(samples, rate, channels, epoch, preset, custom_gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, 0.0, 0.0, bass_boost, spatial);
+    }
+
+    fn process_ext(
+        &mut self,
+        samples: &mut [f32],
+        rate: u32,
+        channels: u16,
+        epoch: u64,
+        preset: EqPreset,
+        custom_gains: [f32; EQ_BANDS],
+        low_shelf_db: f32,
+        low_shelf_hz: f32,
+        high_shelf_db: f32,
+        high_shelf_hz: f32,
+        preamp_trim_db: f32,
+        balance: f32,
+        bass_boost: bool,
+        spatial: bool,
+    ) {
         let ch = channels as usize;
         let custom_active = preset == EqPreset::Custom && custom_gains.iter().any(|g| g.abs() >= 0.05);
         let shelf_active = low_shelf_db.abs() >= 0.05 || high_shelf_db.abs() >= 0.05;
-        let eq_on = (preset != EqPreset::Flat && preset != EqPreset::Custom) || custom_active || shelf_active || bass_boost;
-        if ch == 0 || ch > 2 || (!eq_on && !spatial) {
+        let trim_active = preamp_trim_db.abs() >= 0.05;
+        let bal_active = ch == 2 && balance.abs() >= 0.01;
+        let eq_on = (preset != EqPreset::Flat && preset != EqPreset::Custom) || custom_active || shelf_active || trim_active || bass_boost;
+        if ch == 0 || ch > 2 || (!eq_on && !spatial && !bal_active) {
             return;
         }
-        self.configure(preset, custom_gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, bass_boost, rate, channels, epoch);
+        self.configure(preset, custom_gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, preamp_trim_db, bass_boost, rate, channels, epoch);
         if preset == EqPreset::Auto {
             self.adapt_auto(samples, ch, bass_boost);
         }
@@ -827,6 +888,15 @@ impl AudioDsp {
                 frame[1] = (mid - side_hp) as f32;
             }
         }
+        if bal_active {
+            let bal = balance.clamp(-1.0, 1.0);
+            let gl = if bal > 0.0 { 1.0 - bal } else { 1.0 };
+            let gr = if bal < 0.0 { 1.0 + bal } else { 1.0 };
+            for frame in samples.chunks_exact_mut(2) {
+                frame[0] *= gl;
+                frame[1] *= gr;
+            }
+        }
         let sr = self.rate.max(1) as f32;
         let atk = 1.0 - (-1.0 / (0.0005 * sr)).exp();
         let rel = 1.0 - (-1.0 / (0.160 * sr)).exp();
@@ -851,12 +921,13 @@ impl AudioDsp {
         if self.epoch != epoch {
             self.lofi_lp = [[0.0; 2]; 2];
             self.prev_frame = [0.0; 2];
+            self.prev_frame2 = [0.0; 2];
             self.resample_pos = 0.0;
             if let Some(rev) = &mut self.reverb {
                 rev.clear();
             }
         }
-        self.process(
+        self.process_ext(
             samples,
             rate,
             channels,
@@ -867,6 +938,8 @@ impl AudioDsp {
             fx.low_shelf_hz,
             fx.high_shelf_db,
             fx.high_shelf_hz,
+            fx.preamp_trim_db,
+            fx.balance,
             fx.bass_boost,
             fx.spatial,
         );
@@ -923,24 +996,34 @@ impl AudioDsp {
             let mut pos = self.resample_pos;
             while pos < frames as f64 {
                 let idx = pos.floor() as isize;
-                let frac = (pos - idx as f64) as f32;
-                for c in 0..ch {
-                    let s0 = if idx < 0 {
+                let t = (pos - idx as f64) as f32;
+                let sample_at = |i: isize, c: usize| -> f32 {
+                    if i == -1 {
                         self.prev_frame[c]
-                    } else {
-                        samples[idx as usize * ch + c]
-                    };
-                    let s1 = if idx + 1 >= frames as isize {
+                    } else if i <= -2 {
+                        self.prev_frame2[c]
+                    } else if i >= frames as isize {
                         samples[(frames - 1) * ch + c]
                     } else {
-                        samples[(idx + 1) as usize * ch + c]
-                    };
-                    self.out_buf.push(s0 + (s1 - s0) * frac);
+                        samples[i as usize * ch + c]
+                    }
+                };
+                for c in 0..ch {
+                    let s0 = sample_at(idx - 1, c);
+                    let s1 = sample_at(idx, c);
+                    let s2 = sample_at(idx + 1, c);
+                    let s3 = sample_at(idx + 2, c);
+                    let c0 = s1;
+                    let c1 = 0.5 * (s2 - s0);
+                    let c2 = s0 - 2.5 * s1 + 2.0 * s2 - 0.5 * s3;
+                    let c3 = 0.5 * (s3 - s0) + 1.5 * (s1 - s2);
+                    self.out_buf.push(((c3 * t + c2) * t + c1) * t + c0);
                 }
                 pos += speed;
             }
             self.resample_pos = pos - frames as f64;
             for c in 0..ch {
+                self.prev_frame2[c] = if frames >= 2 { samples[(frames - 2) * ch + c] } else { self.prev_frame[c] };
                 self.prev_frame[c] = samples[(frames - 1) * ch + c];
             }
             std::mem::swap(samples, &mut self.out_buf);
@@ -996,6 +1079,10 @@ struct Shared {
     low_shelf_hz: AtomicU32,
     high_shelf_mdb: AtomicI32,
     high_shelf_hz: AtomicU32,
+    preamp_trim_mdb: AtomicI32,
+    balance_pct: AtomicI32,
+    peak_l_bits: AtomicU32,
+    peak_r_bits: AtomicU32,
     bass_boost: AtomicBool,
     spatial_audio: AtomicBool,
     sound_bypass: AtomicBool,
@@ -2207,6 +2294,8 @@ impl PcmSource {
                     let raw = self.shared.high_shelf_hz.load(Relaxed);
                     if raw == 0 { DEFAULT_HIGH_SHELF_HZ } else { (raw as f32).clamp(3500.0, 16000.0) }
                 },
+                preamp_trim_db: (self.shared.preamp_trim_mdb.load(Relaxed) as f32 / 1000.0).clamp(-6.0, 6.0),
+                balance: (self.shared.balance_pct.load(Relaxed) as f32 / 100.0).clamp(-1.0, 1.0),
                 bass_boost: self.shared.bass_boost.load(Relaxed),
                 spatial: self.shared.spatial_audio.load(Relaxed),
                 bypass: self.shared.sound_bypass.load(Relaxed),
@@ -2226,9 +2315,11 @@ impl PcmSource {
             let eq_active = (fx.preset != EqPreset::Flat && fx.preset != EqPreset::Custom)
                 || custom_active
                 || fx.low_shelf_db.abs() >= 0.05
-                || fx.high_shelf_db.abs() >= 0.05;
+                || fx.high_shelf_db.abs() >= 0.05
+                || fx.preamp_trim_db.abs() >= 0.05;
             self.dsp_active = !fx.bypass
                 && (eq_active
+                    || fx.balance.abs() >= 0.01
                     || fx.bass_boost
                     || fx.spatial
                     || fx.reverb_pct > 0
@@ -2237,6 +2328,20 @@ impl PcmSource {
                     || fx.orbit_8d
                     || fx.speed_pct != 100);
             self.dsp.process_fx(&mut self.samples, self.rate, self.channels, self.epoch, fx);
+            let (mut pk_l, mut pk_r) = (0.0_f32, 0.0_f32);
+            if self.channels == 2 {
+                for frame in self.samples.chunks_exact(2) {
+                    pk_l = pk_l.max(frame[0].abs());
+                    pk_r = pk_r.max(frame[1].abs());
+                }
+            } else {
+                for &s in &self.samples {
+                    pk_l = pk_l.max(s.abs());
+                }
+                pk_r = pk_l;
+            }
+            self.shared.peak_l_bits.store(pk_l.clamp(0.0, 1.5).to_bits(), Relaxed);
+            self.shared.peak_r_bits.store(pk_r.clamp(0.0, 1.5).to_bits(), Relaxed);
             return;
         }
         self.samples.clear();
@@ -2851,6 +2956,12 @@ impl Status {
     pub fn failed(&self) -> bool {
         self.0.failed.load(Relaxed)
     }
+
+    pub fn peak_lr(&self) -> (f32, f32) {
+        let l = f32::from_bits(self.0.peak_l_bits.load(Relaxed));
+        let r = f32::from_bits(self.0.peak_r_bits.load(Relaxed));
+        (if l.is_finite() { l } else { 0.0 }, if r.is_finite() { r } else { 0.0 })
+    }
 }
 
 pub struct Player {
@@ -3083,6 +3194,20 @@ impl Player {
     pub fn set_high_shelf(&self, db: f32, hz: f32) {
         self.shared.high_shelf_mdb.store((db.clamp(-12.0, 12.0) * 1000.0).round() as i32, Relaxed);
         self.shared.high_shelf_hz.store(hz.clamp(3500.0, 16000.0).round() as u32, Relaxed);
+    }
+
+    pub fn set_preamp_trim(&self, db: f32) {
+        self.shared.preamp_trim_mdb.store((db.clamp(-6.0, 6.0) * 1000.0).round() as i32, Relaxed);
+    }
+
+    pub fn set_stereo_balance(&self, bal: f32) {
+        self.shared.balance_pct.store((bal.clamp(-1.0, 1.0) * 100.0).round() as i32, Relaxed);
+    }
+
+    pub fn peak_lr(&self) -> (f32, f32) {
+        let l = f32::from_bits(self.shared.peak_l_bits.load(Relaxed));
+        let r = f32::from_bits(self.shared.peak_r_bits.load(Relaxed));
+        (if l.is_finite() { l } else { 0.0 }, if r.is_finite() { r } else { 0.0 })
     }
 
     pub fn set_bass_boost(&self, enabled: bool) {
@@ -4672,6 +4797,9 @@ mod tests {
             (buf[2400..].iter().map(|s| s * s).sum::<f32>() / 2400.0).sqrt()
         };
         assert!(rms(60.0, 6.0, 0.0) > rms(60.0, -6.0, 0.0) * 1.6);
+        let mut bal_buf = vec![0.8_f32, 0.8, 0.8, 0.8];
+        AudioDsp::default().process_ext(&mut bal_buf, 48_000, 2, 7, EqPreset::Flat, [0.0; EQ_BANDS], 0.0, DEFAULT_LOW_SHELF_HZ, 0.0, DEFAULT_HIGH_SHELF_HZ, 0.0, -0.5, false, false);
+        assert!(bal_buf[0] > bal_buf[1] * 1.5 && bal_buf[0] <= 0.81);
         assert!(rms(12_000.0, 0.0, 6.0) > rms(12_000.0, 0.0, -6.0) * 1.6);
     }
 
@@ -4749,6 +4877,8 @@ mod tests {
                 low_shelf_hz: DEFAULT_LOW_SHELF_HZ,
                 high_shelf_db: 0.0,
                 high_shelf_hz: DEFAULT_HIGH_SHELF_HZ,
+                preamp_trim_db: 0.0,
+                balance: 0.0,
                 bass_boost: true,
                 spatial: true,
                 bypass: true,
@@ -4783,6 +4913,8 @@ mod tests {
                 low_shelf_hz: DEFAULT_LOW_SHELF_HZ,
                 high_shelf_db: 0.0,
                 high_shelf_hz: DEFAULT_HIGH_SHELF_HZ,
+                preamp_trim_db: 0.0,
+                balance: 0.0,
                 bass_boost: false,
                 spatial: false,
                 bypass: false,
@@ -4806,6 +4938,8 @@ mod tests {
                 low_shelf_hz: DEFAULT_LOW_SHELF_HZ,
                 high_shelf_db: 0.0,
                 high_shelf_hz: DEFAULT_HIGH_SHELF_HZ,
+                preamp_trim_db: 0.0,
+                balance: 0.0,
                 bass_boost: false,
                 spatial: false,
                 bypass: false,
@@ -4841,6 +4975,8 @@ mod tests {
                 low_shelf_hz: DEFAULT_LOW_SHELF_HZ,
                 high_shelf_db: 0.0,
                 high_shelf_hz: DEFAULT_HIGH_SHELF_HZ,
+                preamp_trim_db: 0.0,
+                balance: 0.0,
                 bass_boost: false,
                 spatial: false,
                 bypass: false,
@@ -4867,6 +5003,8 @@ mod tests {
                 low_shelf_hz: DEFAULT_LOW_SHELF_HZ,
                 high_shelf_db: 0.0,
                 high_shelf_hz: DEFAULT_HIGH_SHELF_HZ,
+                preamp_trim_db: 0.0,
+                balance: 0.0,
                 bass_boost: false,
                 spatial: true,
                 bypass: false,

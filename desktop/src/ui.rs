@@ -4409,13 +4409,16 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let ls_hz = app.saved.eq_low_shelf_hz;
     let hs_db = app.saved.eq_high_shelf_db;
     let hs_hz = app.saved.eq_high_shelf_hz;
+    let trim_db = app.saved.eq_preamp_trim_db;
+    let bal = app.saved.stereo_balance;
     let fx_active = app.saved.spatial_audio
+        || bal.abs() >= 0.01
         || app.saved.sound_reverb > 0.005
         || app.saved.sound_filter < 0.99
         || app.saved.sound_lofi
         || app.saved.sound_8d
         || (app.saved.sound_speed - 1.0).abs() > 0.005;
-    let eq_active = active_g.iter().any(|v| v.abs() >= 0.05) || ls_db.abs() >= 0.05 || hs_db.abs() >= 0.05;
+    let eq_active = active_g.iter().any(|v| v.abs() >= 0.05) || ls_db.abs() >= 0.05 || hs_db.abs() >= 0.05 || trim_db.abs() >= 0.05;
     let is_pure = app.sound_bypass || (!eq_active && !fx_active);
     let headroom_db = if eq_active && !app.sound_bypass {
         crate::player::compute_headroom_db(active_g, ls_db, ls_hz, hs_db, hs_hz, 48_000.0)
@@ -4429,10 +4432,15 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     } else {
         "DSP active".to_owned()
     };
+    let sliders_id = Id::new("eq-10band-sliders-open");
+    let sliders_open = ui.ctx().data_mut(|d| *d.get_temp_mut_or(sliders_id, false));
     let curve_h = 208.0;
     let shelf_h = 112.0;
+    let presets_bar_h = if app.saved.saved_eq_presets.is_empty() { 34.0 } else { 66.0 };
+    let output_h = 78.0;
+    let sliders_h = if sliders_open { 248.0 } else { 32.0 };
     let body_h = if studio_tab == 0 {
-        SETTING_ROW + 6.0 + curve_h + 8.0 + shelf_h + 8.0 + 26.0 + 8.0 + 3.0 * 36.0 + 8.0 + 38.0 + 8.0
+        SETTING_ROW + 6.0 + presets_bar_h + 6.0 + curve_h + 8.0 + shelf_h + 8.0 + output_h + 8.0 + sliders_h + 8.0 + 26.0 + 8.0 + 3.0 * 36.0 + 8.0 + 38.0 + 8.0
     } else {
         26.0 + 6.0 + 96.0 + 12.0 + 3.0 * 36.0 + 10.0 + 84.0 + 8.0
     };
@@ -4442,7 +4450,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let size = vec2(width, SETTING_ROW);
 
         let (top_row, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
-        let seg_w = (width - 270.0).clamp(180.0, 260.0);
+        let seg_w = (width - 332.0).clamp(160.0, 240.0);
         let seg_rect = Rect::from_min_size(pos2(top_row.left() + 10.0, top_row.center().y - 16.0), vec2(seg_w, 32.0));
         ui.painter().rect(seg_rect, 16.0, veil(0.08), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
         let tw = (seg_w - 6.0) / 2.0;
@@ -4460,6 +4468,29 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         }
         let ab_rect = Rect::from_min_size(pos2(top_row.right() - 116.0, top_row.center().y - 15.0), vec2(106.0, 30.0));
         let st_rect = Rect::from_min_size(pos2(ab_rect.left() - 126.0, top_row.center().y - 13.0), vec2(118.0, 26.0));
+        let meter_rect = Rect::from_min_size(pos2(st_rect.left() - 56.0, top_row.center().y - 8.0), vec2(48.0, 16.0));
+        if meter_rect.left() > seg_rect.right() + 6.0 {
+            let (raw_l, raw_r) = app.player.peak_lr();
+            let playing = !app.player.paused();
+            let tgt_l = if playing { raw_l.clamp(0.0, 1.0) } else { 0.0 };
+            let tgt_r = if playing { raw_r.clamp(0.0, 1.0) } else { 0.0 };
+            let sm_l = ui.ctx().animate_value_with_time(Id::new("eq-meter-l"), tgt_l, 0.08);
+            let sm_r = ui.ctx().animate_value_with_time(Id::new("eq-meter-r"), tgt_r, 0.08);
+            if playing {
+                ui.ctx().request_repaint_after(Duration::from_millis(60));
+            }
+            for (row, (lbl, v)) in [("L", sm_l), ("R", sm_r)].into_iter().enumerate() {
+                let y = meter_rect.top() + row as f32 * 9.0 + 3.0;
+                ui.painter().text(pos2(meter_rect.left(), y), Align2::LEFT_CENTER, lbl, sans(8.0), FAINT);
+                let bar = Rect::from_min_size(pos2(meter_rect.left() + 10.0, y - 2.0), vec2(meter_rect.width() - 10.0, 4.0));
+                ui.painter().rect_filled(bar, 2.0, veil(0.10));
+                let fill_w = (bar.width() * v.clamp(0.0, 1.0)).max(0.0);
+                if fill_w > 0.5 {
+                    let col = if v > 0.94 { Color32::from_rgb(240, 110, 110) } else { accent };
+                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(fill_w, 4.0)), 2.0, col);
+                }
+            }
+        }
         if st_rect.left() > seg_rect.right() + 8.0 {
             ui.painter().rect(
                 st_rect,
@@ -4493,6 +4524,69 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
         if studio_tab == 0 {
             eq_preset_row(ui, size, app.saved.eq_preset, out);
+            ui.add_space(6.0);
+            let draft_id = Id::new("eq-preset-name-draft");
+            let mut draft = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<String>(draft_id).clone());
+            let (sv_row, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+            let inp_rect = Rect::from_min_size(pos2(sv_row.left() + 10.0, sv_row.top() + 2.0), vec2((width - 118.0).max(120.0), 26.0));
+            ui.painter().rect(inp_rect, 13.0, veil(0.06), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inp_rect.shrink2(vec2(10.0, 3.0))), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft)
+                        .hint_text("Save custom preset (e.g. TWS Bass, Night)...")
+                        .frame(false)
+                        .font(sans(11.0))
+                        .text_color(TEXT)
+                        .desired_width(inp_rect.width() - 20.0),
+                );
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+            let save_r = Rect::from_min_size(pos2(sv_row.right() - 98.0, sv_row.top() + 2.0), vec2(88.0, 26.0));
+            let save_resp = ui.interact(save_r, Id::new("eq-save-preset"), Sense::click());
+            ui.painter().rect(
+                save_r,
+                13.0,
+                accent.gamma_multiply(0.18 + 0.12 * hover_of(ui, &save_resp)),
+                Stroke::new(1.0_f32, accent.gamma_multiply(0.55)),
+                StrokeKind::Inside,
+            );
+            ui.painter().text(save_r.center(), Align2::CENTER_CENTER, "+ Save EQ", bold(10.5), TEXT);
+            if save_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                out.push(Action::SaveEqPreset(draft));
+                ui.ctx().data_mut(|d| d.insert_temp(draft_id, String::new()));
+            }
+            if !app.saved.saved_eq_presets.is_empty() {
+                ui.add_space(4.0);
+                let (chips_r, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+                let mut cx = chips_r.left() + 10.0;
+                for (p_idx, preset) in app.saved.saved_eq_presets.iter().enumerate() {
+                    let chip_w = (preset.name.len() as f32 * 6.8 + 42.0).clamp(72.0, 156.0);
+                    if cx + chip_w > chips_r.right() - 10.0 {
+                        break;
+                    }
+                    let chip = Rect::from_min_size(pos2(cx, chips_r.top() + 2.0), vec2(chip_w, 24.0));
+                    let del_r = Rect::from_min_size(pos2(chip.right() - 22.0, chip.top() + 2.0), vec2(20.0, 20.0));
+                    let load_r = Rect::from_min_max(chip.min, pos2(del_r.left(), chip.max.y));
+                    let lresp = ui.interact(load_r, Id::new(("eq-saved-load", p_idx)), Sense::click());
+                    let dresp = ui.interact(del_r, Id::new(("eq-saved-del", p_idx)), Sense::click());
+                    ui.painter().rect(
+                        chip,
+                        12.0,
+                        veil(0.08 + 0.05 * hover_of(ui, &lresp)),
+                        Stroke::new(1.0_f32, veil(0.16)),
+                        StrokeKind::Inside,
+                    );
+                    label(ui, pos2(chip.left() + 10.0, chip.center().y), Align2::LEFT_CENTER, &preset.name, medium(10.5), TEXT, chip_w - 34.0);
+                    ui.painter().text(del_r.center(), Align2::CENTER_CENTER, "×", medium(11.5), if dresp.hovered() { Color32::from_rgb(240, 110, 110) } else { FAINT });
+                    if lresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        out.push(Action::ApplyEqPreset(p_idx));
+                    }
+                    if dresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        out.push(Action::DeleteEqPreset(p_idx));
+                    }
+                    cx += chip_w + 6.0;
+                }
+            }
             ui.add_space(6.0);
             eq_curve_row(
                 ui,
@@ -4554,6 +4648,59 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                         out.push(Action::SetHighShelf(gain, next_hz));
                     } else {
                         out.push(Action::SetLowShelf(gain, next_hz));
+                    }
+                }
+            }
+            ui.add_space(8.0);
+            let (out_slot, _) = ui.allocate_exact_size(vec2(width, output_h), Sense::hover());
+            let out_box = Rect::from_min_size(pos2(out_slot.left() + 10.0, out_slot.top()), vec2(width - 20.0, output_h));
+            ui.painter().rect(out_box, 12.0, glass(255, 255, 255, 9), Stroke::new(1.0_f32, veil(0.11)), StrokeKind::Inside);
+            let bal_txt = if bal.abs() < 0.02 {
+                "Center".to_owned()
+            } else if bal < 0.0 {
+                format!("L {:.0}%", -bal * 100.0)
+            } else {
+                format!("R {:.0}%", bal * 100.0)
+            };
+            let half_w = (out_box.width() - 32.0) * 0.5;
+            let tr_r = Rect::from_min_size(pos2(out_box.left() + 12.0, out_box.top() + 22.0), vec2(half_w, 38.0));
+            let bl_r = Rect::from_min_size(pos2(tr_r.right() + 8.0, out_box.top() + 22.0), vec2(half_w, 38.0));
+            label(ui, pos2(out_box.left() + 12.0, out_box.top() + 13.0), Align2::LEFT_CENTER, "Output & Balance (double-click resets)", medium(10.5), MUTED, out_box.width() - 24.0);
+            if let Some(next_trim) = compact_mix_slider(ui, tr_r, Id::new("eq-preamp-trim"), "Preamp trim", &fmt_db(trim_db), trim_db, -6.0, 6.0, 0.0, accent) {
+                out.push(Action::SetPreampTrim(next_trim));
+            }
+            if let Some(next_bal) = compact_mix_slider(ui, bl_r, Id::new("eq-balance-lr"), "Balance L/R", &bal_txt, bal, -1.0, 1.0, 0.0, accent) {
+                out.push(Action::SetStereoBalance(next_bal));
+            }
+            ui.add_space(8.0);
+            let (sl_hdr, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+            let toggle_r = Rect::from_min_size(pos2(sl_hdr.left() + 10.0, sl_hdr.top()), vec2(width - 20.0, 28.0));
+            let tresp = ui.interact(toggle_r, Id::new("eq-sliders-toggle"), Sense::click());
+            ui.painter().rect(
+                toggle_r,
+                10.0,
+                veil(0.06 + 0.05 * hover_of(ui, &tresp)),
+                Stroke::new(1.0_f32, veil(0.12)),
+                StrokeKind::Inside,
+            );
+            let tlabel = if sliders_open { "Hide 10-Band Precision Sliders" } else { "Show 10-Band Precision Sliders (0.1 dB)" };
+            ui.painter().text(toggle_r.center(), Align2::CENTER_CENTER, tlabel, medium(11.0), if sliders_open { accent } else { MUTED });
+            if tresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(sliders_id, !sliders_open));
+            }
+            if sliders_open {
+                ui.add_space(6.0);
+                let col_w = (width - 28.0) * 0.5;
+                for row in 0..5 {
+                    let (rr, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+                    for col in 0..2 {
+                        let bi = row * 2 + col;
+                        let lbl = format!("{} Hz", crate::player::EQ_LABELS[bi]);
+                        let v = active_g[bi];
+                        let sr = Rect::from_min_size(pos2(rr.left() + 10.0 + col as f32 * (col_w + 8.0), rr.top()), vec2(col_w, 36.0));
+                        if let Some(next_v) = compact_mix_slider(ui, sr, Id::new(("eq-fine", bi)), &lbl, &fmt_db(v), v, -12.0, 12.0, 0.0, accent) {
+                            out.push(Action::SetCustomEqBand(bi, next_v));
+                        }
                     }
                 }
             }

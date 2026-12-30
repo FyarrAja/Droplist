@@ -1,10 +1,10 @@
-- **Pure Audio Clarity (Bit-Clean Default)**:
-  - Switched default EQ to **`Flat`** and default **Spatial Audio** to **`OFF`** on Desktop & Android so music plays transparent and uncolored out of the box
-  - Added **true bit-clean bypass** whenever Flat EQ, zero shelves, and no FX are active (zero HPF, zero widening, zero limiter)
-  - Replaced partial preamp trim (`38%`) with **full curve-sampled true headroom** computed across the combined 10-band + Low/High Shelf response, eliminating limiter pumping and keeping transients crisp
-  - Smoothed Auto-EQ adaptation on both platforms to prevent sudden filter jumps or crossover bleed
-- **10-Band ISO Graphic EQ + Low Shelf & High Shelf**:
-  - Upgraded from 7 bands to **10 ISO bands** (`31`, `62`, `125`, `250`, `500`, `1k`, `2k`, `4k`, `8k`, `16k` Hz) with automatic migration from older 5-band and 7-band saves
-  - Added independent **Low Shelf** (Gain `-12` to `+12 dB`, Cutoff `40-250 Hz`) and **High Shelf** (Gain `-12` to `+12 dB`, Cutoff `3.5-16 kHz`) controls on both Desktop and Android
-  - Updated the Sound & EQ Studio curve to render the **actual combined biquad magnitude response** in real time with a live `Pure` / `Headroom -X.X dB` indicator
-- Android: softened built-in speaker protection (no forced 300 Hz cut or 3.2/11.5 kHz boost) for more honest, cleaner sound
+- **Studio Fidelity Upgrade (Desktop & Android)**:
+  - Desktop: upgraded variable-speed resampling (`Slowed+`, `Sped Up`, `Nightcore`) from linear interpolation to **4-point Catmull-Rom cubic Hermite** for much cleaner highs with lower aliasing
+  - Android: added **±0.5 LSB TPDF dither** on 16-bit PCM output when DSP is active (bit-clean bypass stays untouched with zero dither)
+  - Added **live L/R peak meters** inside the Sound & EQ Studio header on both Desktop and Android
+- **Saved Custom EQ Presets (Up to 8 Slots)**:
+  - Save, apply, and delete named EQ profiles (10-band curve + Low/High Shelf gain & cutoff + Preamp Trim) across restarts and JSON backups on both Desktop and Android
+- **Precision Audio Controls**:
+  - Added **Output Preamp Trim** (`-6` to `+6 dB`) stacked with automatic curve-sampled true headroom
+  - Added **Stereo Balance L/R** (`-100%` to `+100%`, attenuation-only so it never clips)
+  - Added collapsible **10-Band Precision Sliders** (`31` to `16k Hz`) for exact `0.1 dB` fine-tuning without cluttering the default view

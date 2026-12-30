@@ -517,6 +517,29 @@ class PlaybackController(
         DropfastPlaybackService.instance?.applyAudioEffects()
     }
 
+    fun setPreampTrim(db: Float) {
+        store.setPreampTrim(db)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setStereoBalance(bal: Float) {
+        store.setStereoBalance(bal)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun saveEqPreset(name: String) {
+        store.saveEqPreset(name)
+    }
+
+    fun applyEqPreset(index: Int) {
+        store.applyEqPreset(index)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun deleteEqPreset(index: Int) {
+        store.deleteEqPreset(index)
+    }
+
     fun setBassBoost(enabled: Boolean, strength: Int = store.state.value.bassStrength) {
         store.setBassBoost(enabled, strength)
         DropfastPlaybackService.instance?.applyAudioEffects()

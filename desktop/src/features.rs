@@ -113,6 +113,12 @@ pub struct BackupData {
     pub accent_theme: AccentTheme,
     pub quiz_best_score: u32,
     pub quiz_total_points: u32,
+    #[serde(default)]
+    pub eq_preamp_trim_db: f32,
+    #[serde(default)]
+    pub stereo_balance: f32,
+    #[serde(default)]
+    pub saved_eq_presets: Vec<crate::player::SavedEqPreset>,
 }
 
 pub fn default_backup_path() -> PathBuf {
@@ -667,6 +673,9 @@ mod tests {
             accent_theme: AccentTheme::Ocean,
             quiz_best_score: 420,
             quiz_total_points: 900,
+            eq_preamp_trim_db: 0.0,
+            stereo_balance: 0.0,
+            saved_eq_presets: Vec::new(),
         };
         let encoded = export_backup_json(&data).unwrap();
         let decoded = import_backup_json(&encoded).unwrap();

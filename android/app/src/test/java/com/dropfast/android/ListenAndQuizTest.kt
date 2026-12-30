@@ -19,6 +19,7 @@ import com.dropfast.android.model.AccentTheme
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
+import com.dropfast.android.model.SavedEqPreset
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
 import com.dropfast.android.model.migrateEqBands10
@@ -166,5 +167,14 @@ class ListenAndQuizTest {
         assertTrue("expected true headroom <= -5.5 dB, got $lsHr", lsHr <= -5.5f)
         assertTrue(DropfastDspProcessor.computeCurveDb(flat, 6f, 120f, 0f, 8000f, 45f) > 4f)
         assertTrue(DropfastDspProcessor.computeCurveDb(flat, 0f, 120f, 6f, 7000f, 14000f) > 4f)
+        val withPreset = PersistedLibrary(
+            eqPreampTrimDb = 1.5f,
+            stereoBalance = -0.25f,
+            savedEqPresets = listOf(SavedEqPreset(name = "TWS Bass", gainsDb = List(10) { 1f }, lowShelfDb = 3f))
+        )
+        val rt = importBackupJson(exportBackupJson(withPreset)).getOrThrow()
+        assertEquals(1.5f, rt.eqPreampTrimDb, 0.01f)
+        assertEquals(-0.25f, rt.stereoBalance, 0.01f)
+        assertEquals("TWS Bass", rt.savedEqPresets.first().name)
     }
 }

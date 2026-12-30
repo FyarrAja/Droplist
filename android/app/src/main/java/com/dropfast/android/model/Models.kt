@@ -127,6 +127,17 @@ fun migrateEqBands10(raw: List<Float>): List<Float> {
 }
 
 @Serializable
+data class SavedEqPreset(
+    val name: String,
+    val gainsDb: List<Float> = List(10) { 0f },
+    val lowShelfDb: Float = 0f,
+    val lowShelfHz: Float = DEFAULT_LOW_SHELF_HZ,
+    val highShelfDb: Float = 0f,
+    val highShelfHz: Float = DEFAULT_HIGH_SHELF_HZ,
+    val preampTrimDb: Float = 0f
+)
+
+@Serializable
 enum class EqPreset(val label: String, val gainsDb: List<Float>, val preampDb: Float) {
     FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f),
     AUTO("Auto", listOf(1.8f, 1.4f, 0.8f, -0.8f, -0.2f, 0f, 0.4f, 0.8f, 1.0f, 1.4f), 0f),
@@ -201,6 +212,9 @@ data class PersistedLibrary(
     val eqLowShelfHz: Float = DEFAULT_LOW_SHELF_HZ,
     val eqHighShelfDb: Float = 0f,
     val eqHighShelfHz: Float = DEFAULT_HIGH_SHELF_HZ,
+    val eqPreampTrimDb: Float = 0f,
+    val stereoBalance: Float = 0f,
+    val savedEqPresets: List<SavedEqPreset> = emptyList(),
     val bassBoost: Boolean = false,
     val bassStrength: Int = 400,
     val spatialAudio: Boolean = false,

@@ -139,6 +139,8 @@ class DropfastPlaybackService : MediaSessionService() {
         applyAudioEffects()
     }
 
+    fun peakLR(): Pair<Float, Float> = dsp.peakL to dsp.peakR
+
     fun applyAudioEffects() {
         val app = application as? DropfastApp ?: return
         val lib = app.store.state.value
@@ -151,6 +153,8 @@ class DropfastPlaybackService : MediaSessionService() {
             highShelfDb = lib.eqHighShelfDb,
             highShelfHz = lib.eqHighShelfHz,
             preampDb = lib.eqPreset.preampDb,
+            preampTrimDb = lib.eqPreampTrimDb,
+            balance = lib.stereoBalance,
             bassBoost = lib.bassBoost,
             bassStrength = lib.bassStrength,
             spatialAudio = lib.spatialAudio,

@@ -6,6 +6,7 @@ import com.dropfast.android.model.DEFAULT_LOW_SHELF_HZ
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
+import com.dropfast.android.model.SavedEqPreset
 import com.dropfast.android.model.TrackItem
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -28,6 +29,9 @@ data class BackupData(
     val eqLowShelfHz: Float = DEFAULT_LOW_SHELF_HZ,
     val eqHighShelfDb: Float = 0f,
     val eqHighShelfHz: Float = DEFAULT_HIGH_SHELF_HZ,
+    val eqPreampTrimDb: Float = 0f,
+    val stereoBalance: Float = 0f,
+    val savedEqPresets: List<SavedEqPreset> = emptyList(),
     val accentTheme: AccentTheme = AccentTheme.PEARL,
     val lyricStyle: LyricStyle = LyricStyle.KINETIC,
     val blockAiMusic: Boolean = true,
@@ -58,6 +62,9 @@ fun exportBackupJson(lib: PersistedLibrary): String {
         eqLowShelfHz = lib.eqLowShelfHz,
         eqHighShelfDb = lib.eqHighShelfDb,
         eqHighShelfHz = lib.eqHighShelfHz,
+        eqPreampTrimDb = lib.eqPreampTrimDb,
+        stereoBalance = lib.stereoBalance,
+        savedEqPresets = lib.savedEqPresets,
         accentTheme = lib.accentTheme,
         lyricStyle = lib.lyricStyle,
         blockAiMusic = lib.blockAiMusic,

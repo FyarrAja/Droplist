@@ -196,6 +196,12 @@ pub struct Saved {
     pub eq_high_shelf_db: f32,
     #[serde(default = "default_high_shelf_hz")]
     pub eq_high_shelf_hz: f32,
+    #[serde(default)]
+    pub eq_preamp_trim_db: f32,
+    #[serde(default)]
+    pub stereo_balance: f32,
+    #[serde(default)]
+    pub saved_eq_presets: Vec<crate::player::SavedEqPreset>,
     pub bass_boost: bool,
     pub spatial_audio: bool,
     pub sound_style: SoundStyle,
@@ -351,6 +357,9 @@ impl Default for Saved {
             eq_low_shelf_hz: crate::player::DEFAULT_LOW_SHELF_HZ,
             eq_high_shelf_db: 0.0,
             eq_high_shelf_hz: crate::player::DEFAULT_HIGH_SHELF_HZ,
+            eq_preamp_trim_db: 0.0,
+            stereo_balance: 0.0,
+            saved_eq_presets: Vec::new(),
             bass_boost: false,
             spatial_audio: false,
             sound_style: SoundStyle::Original,
@@ -545,6 +554,11 @@ pub enum Action {
     SetCustomEqBand(usize, f32),
     SetLowShelf(f32, f32),
     SetHighShelf(f32, f32),
+    SetPreampTrim(f32),
+    SetStereoBalance(f32),
+    SaveEqPreset(String),
+    ApplyEqPreset(usize),
+    DeleteEqPreset(usize),
     ResetCustomEq,
     BassBoost(bool),
     SpatialAudio(bool),
@@ -741,6 +755,7 @@ pub struct App {
     pub overlay_snapping: bool,
     pub queue_forced: bool,
     pub sound_bypass: bool,
+    pub eq_preset_name: String,
     pub sleep_clock_open: bool,
     pub lyrics_fullscreen: bool,
     pub settings_category: SettingsCategory,
@@ -938,6 +953,7 @@ impl App {
             overlay_snapping: false,
             queue_forced: false,
             sound_bypass: false,
+            eq_preset_name: String::new(),
             sleep_clock_open: false,
             lyrics_fullscreen: false,
             settings_category: SettingsCategory::All,
@@ -2502,16 +2518,75 @@ impl App {
                 self.saved.eq_high_shelf_hz = hz.clamp(3500.0, 16000.0);
                 playback.player.set_high_shelf(self.saved.eq_high_shelf_db, self.saved.eq_high_shelf_hz);
             }
+            Action::SetPreampTrim(db) => {
+                self.saved.eq_preamp_trim_db = db.clamp(-6.0, 6.0);
+                playback.player.set_preamp_trim(self.saved.eq_preamp_trim_db);
+            }
+            Action::SetStereoBalance(bal) => {
+                self.saved.stereo_balance = bal.clamp(-1.0, 1.0);
+                playback.player.set_stereo_balance(self.saved.stereo_balance);
+            }
+            Action::SaveEqPreset(raw_name) => {
+                let raw = raw_name.trim();
+                let name = if raw.is_empty() {
+                    format!("Preset {}", self.saved.saved_eq_presets.len() + 1)
+                } else {
+                    raw.chars().take(24).collect()
+                };
+                let gains = if self.saved.eq_preset == EqPreset::Custom {
+                    self.saved.custom_eq_gains
+                } else {
+                    self.saved.eq_preset.band_gains(self.saved.bass_boost)
+                };
+                let entry = crate::player::SavedEqPreset {
+                    name,
+                    gains,
+                    low_shelf_db: self.saved.eq_low_shelf_db,
+                    low_shelf_hz: self.saved.eq_low_shelf_hz,
+                    high_shelf_db: self.saved.eq_high_shelf_db,
+                    high_shelf_hz: self.saved.eq_high_shelf_hz,
+                    preamp_trim_db: self.saved.eq_preamp_trim_db,
+                };
+                self.saved.saved_eq_presets.retain(|p| !p.name.eq_ignore_ascii_case(&entry.name));
+                self.saved.saved_eq_presets.insert(0, entry);
+                self.saved.saved_eq_presets.truncate(8);
+                self.eq_preset_name.clear();
+            }
+            Action::ApplyEqPreset(idx) => {
+                if let Some(p) = self.saved.saved_eq_presets.get(idx).cloned() {
+                    self.saved.eq_preset = EqPreset::Custom;
+                    self.saved.custom_eq_gains = p.gains;
+                    self.saved.eq_low_shelf_db = p.low_shelf_db.clamp(-12.0, 12.0);
+                    self.saved.eq_low_shelf_hz = p.low_shelf_hz.clamp(40.0, 250.0);
+                    self.saved.eq_high_shelf_db = p.high_shelf_db.clamp(-12.0, 12.0);
+                    self.saved.eq_high_shelf_hz = p.high_shelf_hz.clamp(3500.0, 16000.0);
+                    self.saved.eq_preamp_trim_db = p.preamp_trim_db.clamp(-6.0, 6.0);
+                    playback.player.set_custom_bands(self.saved.custom_eq_gains);
+                    playback.player.set_low_shelf(self.saved.eq_low_shelf_db, self.saved.eq_low_shelf_hz);
+                    playback.player.set_high_shelf(self.saved.eq_high_shelf_db, self.saved.eq_high_shelf_hz);
+                    playback.player.set_preamp_trim(self.saved.eq_preamp_trim_db);
+                    playback.player.set_eq_preset(EqPreset::Custom);
+                }
+            }
+            Action::DeleteEqPreset(idx) => {
+                if idx < self.saved.saved_eq_presets.len() {
+                    self.saved.saved_eq_presets.remove(idx);
+                }
+            }
             Action::ResetCustomEq => {
                 self.saved.custom_eq_gains = [0.0; crate::player::EQ_BANDS];
                 self.saved.eq_low_shelf_db = 0.0;
                 self.saved.eq_low_shelf_hz = crate::player::DEFAULT_LOW_SHELF_HZ;
                 self.saved.eq_high_shelf_db = 0.0;
                 self.saved.eq_high_shelf_hz = crate::player::DEFAULT_HIGH_SHELF_HZ;
+                self.saved.eq_preamp_trim_db = 0.0;
+                self.saved.stereo_balance = 0.0;
                 self.saved.eq_preset = EqPreset::Flat;
                 playback.player.set_custom_bands([0.0; crate::player::EQ_BANDS]);
                 playback.player.set_low_shelf(0.0, crate::player::DEFAULT_LOW_SHELF_HZ);
                 playback.player.set_high_shelf(0.0, crate::player::DEFAULT_HIGH_SHELF_HZ);
+                playback.player.set_preamp_trim(0.0);
+                playback.player.set_stereo_balance(0.0);
                 playback.player.set_eq_preset(EqPreset::Flat);
             }
             Action::SetLyricStyle(style) => self.saved.lyric_style = style,
@@ -2548,6 +2623,9 @@ impl App {
                     accent_theme: self.saved.accent_theme,
                     quiz_best_score: self.saved.quiz_best_score,
                     quiz_total_points: self.saved.quiz_total_points,
+                    eq_preamp_trim_db: self.saved.eq_preamp_trim_db,
+                    stereo_balance: self.saved.stereo_balance,
+                    saved_eq_presets: self.saved.saved_eq_presets.clone(),
                 };
                 let target = std::path::PathBuf::from(self.backup_path.trim());
                 if let Some(parent) = target.parent() {
@@ -2578,11 +2656,18 @@ impl App {
                         self.saved.accent_theme = data.accent_theme;
                         self.saved.quiz_best_score = data.quiz_best_score.max(self.saved.quiz_best_score);
                         self.saved.quiz_total_points = data.quiz_total_points.max(self.saved.quiz_total_points);
+                        self.saved.eq_preamp_trim_db = data.eq_preamp_trim_db.clamp(-6.0, 6.0);
+                        self.saved.stereo_balance = data.stereo_balance.clamp(-1.0, 1.0);
+                        if !data.saved_eq_presets.is_empty() {
+                            self.saved.saved_eq_presets = data.saved_eq_presets.into_iter().take(8).collect();
+                        }
                         playback.player.set_speed(self.saved.sound_speed);
                         playback.player.set_reverb(self.saved.sound_reverb);
                         playback.player.set_filter(self.saved.sound_filter);
                         playback.player.set_lofi(self.saved.sound_lofi);
                         playback.player.set_orbit_8d(self.saved.sound_8d);
+                        playback.player.set_preamp_trim(self.saved.eq_preamp_trim_db);
+                        playback.player.set_stereo_balance(self.saved.stereo_balance);
                         self.backup_status = format!("Restored {} liked & {} recent tracks.", self.saved.liked.len(), self.saved.recent.len());
                     }
                     Err(err) => self.backup_status = err,
@@ -4230,6 +4315,7 @@ impl App {
             overlay_snapping: false,
             queue_forced: false,
             sound_bypass: false,
+            eq_preset_name: String::new(),
             sleep_clock_open: false,
             lyrics_fullscreen: false,
             settings_category: SettingsCategory::All,
