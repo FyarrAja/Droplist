@@ -13,16 +13,17 @@ android {
         applicationId = "com.dropfast.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.1.17"
+        versionCode = 19
+        versionName = "1.1.18"
         manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-6464356530138618~1646314920"
         val customRewardedUnit = (project.findProperty("DROPFAST_REWARDED_UNIT_ID") as? String)?.trim().orEmpty()
+        val liveRewardedUnit = "ca-app-pub-6464356530138618/3665973603"
         buildConfigField(
             "String",
             "ADMOB_REWARDED_UNIT_ID",
-            if (customRewardedUnit.isNotEmpty()) "\"$customRewardedUnit\"" else "\"ca-app-pub-3940256099942544/5224354917\""
+            if (customRewardedUnit.isNotEmpty()) "\"$customRewardedUnit\"" else "\"$liveRewardedUnit\""
         )
-        buildConfigField("boolean", "ADMOB_USING_TEST_UNIT", if (customRewardedUnit.isNotEmpty()) "false" else "true")
+        buildConfigField("boolean", "ADMOB_USING_TEST_UNIT", "false")
 
         vectorDrawables {
             useSupportLibrary = true

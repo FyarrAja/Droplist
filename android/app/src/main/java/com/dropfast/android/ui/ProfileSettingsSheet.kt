@@ -98,7 +98,7 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Rewarded Support Ad opsional di tab Akun: tonton 1 iklan singkat secara sukarela untuk mendukung Dropfast (memakai Google Test ID sampai Ad Unit ID asli dimasukkan)",
+    "Rewarded Support Ad di tab Akun sekarang memakai ID unit produksi AdMob asli (sukarela, tanpa iklan paksa/tersembunyi)",
     "Fix stack reaksi di Dengar Bareng tetap aktif (1 reaksi aktif per member per ikon)",
     "Tanpa limit playlist sync/impor/ekspor tetap aktif"
 )
