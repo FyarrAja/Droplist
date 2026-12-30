@@ -145,7 +145,11 @@ class DropfastPlaybackService : MediaSessionService() {
         val speaker = detectSpeakerRoute()
         isSpeakerRoute = speaker
         dsp.updateConfig(
-            bandsDb = lib.resolvedBands7(),
+            bandsDb = lib.resolvedBands10(),
+            lowShelfDb = lib.eqLowShelfDb,
+            lowShelfHz = lib.eqLowShelfHz,
+            highShelfDb = lib.eqHighShelfDb,
+            highShelfHz = lib.eqHighShelfHz,
             preampDb = lib.eqPreset.preampDb,
             bassBoost = lib.bassBoost,
             bassStrength = lib.bassStrength,

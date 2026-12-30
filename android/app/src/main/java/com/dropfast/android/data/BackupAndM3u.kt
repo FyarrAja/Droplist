@@ -1,6 +1,8 @@
 package com.dropfast.android.data
 
 import com.dropfast.android.model.AccentTheme
+import com.dropfast.android.model.DEFAULT_HIGH_SHELF_HZ
+import com.dropfast.android.model.DEFAULT_LOW_SHELF_HZ
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
@@ -20,8 +22,12 @@ data class BackupData(
     val soundFilter: Float = 1.0f,
     val soundLofi: Boolean = false,
     val sound8d: Boolean = false,
-    val eqPreset: EqPreset = EqPreset.AUTO,
-    val customBandsDb: List<Float> = listOf(0.8f, 0.4f, -0.6f, 0.2f, 0.7f, 0.5f, 0.8f),
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val customBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    val eqLowShelfDb: Float = 0f,
+    val eqLowShelfHz: Float = DEFAULT_LOW_SHELF_HZ,
+    val eqHighShelfDb: Float = 0f,
+    val eqHighShelfHz: Float = DEFAULT_HIGH_SHELF_HZ,
     val accentTheme: AccentTheme = AccentTheme.PEARL,
     val lyricStyle: LyricStyle = LyricStyle.KINETIC,
     val blockAiMusic: Boolean = true,
@@ -48,6 +54,10 @@ fun exportBackupJson(lib: PersistedLibrary): String {
         sound8d = lib.sound8d,
         eqPreset = lib.eqPreset,
         customBandsDb = lib.customBandsDb,
+        eqLowShelfDb = lib.eqLowShelfDb,
+        eqLowShelfHz = lib.eqLowShelfHz,
+        eqHighShelfDb = lib.eqHighShelfDb,
+        eqHighShelfHz = lib.eqHighShelfHz,
         accentTheme = lib.accentTheme,
         lyricStyle = lib.lyricStyle,
         blockAiMusic = lib.blockAiMusic,

@@ -186,8 +186,16 @@ pub struct Saved {
     pub overlay_next_up: bool,
     pub normalize_volume: bool,
     pub eq_preset: EqPreset,
+    #[serde(default, deserialize_with = "deserialize_eq_gains")]
+    pub custom_eq_gains: [f32; crate::player::EQ_BANDS],
     #[serde(default)]
-    pub custom_eq_gains: [f32; 7],
+    pub eq_low_shelf_db: f32,
+    #[serde(default = "default_low_shelf_hz")]
+    pub eq_low_shelf_hz: f32,
+    #[serde(default)]
+    pub eq_high_shelf_db: f32,
+    #[serde(default = "default_high_shelf_hz")]
+    pub eq_high_shelf_hz: f32,
     pub bass_boost: bool,
     pub spatial_audio: bool,
     pub sound_style: SoundStyle,
@@ -216,6 +224,22 @@ pub struct Saved {
     pub home_region: String,
     pub active_wallpaper_id: Option<String>,
     pub active_wallpaper_label: Option<String>,
+}
+
+fn default_low_shelf_hz() -> f32 {
+    crate::player::DEFAULT_LOW_SHELF_HZ
+}
+
+fn default_high_shelf_hz() -> f32 {
+    crate::player::DEFAULT_HIGH_SHELF_HZ
+}
+
+fn deserialize_eq_gains<'de, D>(deserializer: D) -> Result<[f32; crate::player::EQ_BANDS], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = <Vec<f32> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(crate::player::migrate_eq_gains(&raw))
 }
 
 pub enum Words {
@@ -321,10 +345,14 @@ impl Default for Saved {
             overlay_controls: true,
             overlay_next_up: true,
             normalize_volume: true,
-            eq_preset: EqPreset::Auto,
-            custom_eq_gains: [0.0; 7],
+            eq_preset: EqPreset::Flat,
+            custom_eq_gains: [0.0; crate::player::EQ_BANDS],
+            eq_low_shelf_db: 0.0,
+            eq_low_shelf_hz: crate::player::DEFAULT_LOW_SHELF_HZ,
+            eq_high_shelf_db: 0.0,
+            eq_high_shelf_hz: crate::player::DEFAULT_HIGH_SHELF_HZ,
             bass_boost: false,
-            spatial_audio: true,
+            spatial_audio: false,
             sound_style: SoundStyle::Original,
             sound_speed: 1.0,
             sound_reverb: 0.0,
@@ -515,6 +543,8 @@ pub enum Action {
     EvenVolume(bool),
     EqPreset(EqPreset),
     SetCustomEqBand(usize, f32),
+    SetLowShelf(f32, f32),
+    SetHighShelf(f32, f32),
     ResetCustomEq,
     BassBoost(bool),
     SpatialAudio(bool),
@@ -2401,12 +2431,6 @@ impl App {
             Action::EqPreset(preset) => {
                 self.saved.eq_preset = preset;
                 playback.player.set_eq_preset(preset);
-                if preset == EqPreset::Auto {
-                    self.saved.spatial_audio = true;
-                    self.saved.normalize_volume = true;
-                    playback.player.set_spatial_audio(true);
-                    playback.player.set_even_volume(true);
-                }
             }
             Action::BassBoost(enabled) => {
                 self.saved.bass_boost = enabled;
@@ -2462,16 +2486,32 @@ impl App {
             Action::SetCrossfadeSecs(_) => {}
             Action::SetCustomEqBand(idx, db) => {
                 if let Some(slot) = self.saved.custom_eq_gains.get_mut(idx) {
-                    *slot = db.clamp(-9.0, 9.0);
+                    *slot = db.clamp(-12.0, 12.0);
                     self.saved.eq_preset = EqPreset::Custom;
                     playback.player.set_custom_band(idx, *slot);
                     playback.player.set_eq_preset(EqPreset::Custom);
                 }
             }
+            Action::SetLowShelf(db, hz) => {
+                self.saved.eq_low_shelf_db = db.clamp(-12.0, 12.0);
+                self.saved.eq_low_shelf_hz = hz.clamp(40.0, 250.0);
+                playback.player.set_low_shelf(self.saved.eq_low_shelf_db, self.saved.eq_low_shelf_hz);
+            }
+            Action::SetHighShelf(db, hz) => {
+                self.saved.eq_high_shelf_db = db.clamp(-12.0, 12.0);
+                self.saved.eq_high_shelf_hz = hz.clamp(3500.0, 16000.0);
+                playback.player.set_high_shelf(self.saved.eq_high_shelf_db, self.saved.eq_high_shelf_hz);
+            }
             Action::ResetCustomEq => {
-                self.saved.custom_eq_gains = [0.0; 7];
+                self.saved.custom_eq_gains = [0.0; crate::player::EQ_BANDS];
+                self.saved.eq_low_shelf_db = 0.0;
+                self.saved.eq_low_shelf_hz = crate::player::DEFAULT_LOW_SHELF_HZ;
+                self.saved.eq_high_shelf_db = 0.0;
+                self.saved.eq_high_shelf_hz = crate::player::DEFAULT_HIGH_SHELF_HZ;
                 self.saved.eq_preset = EqPreset::Flat;
-                playback.player.set_custom_bands([0.0; 7]);
+                playback.player.set_custom_bands([0.0; crate::player::EQ_BANDS]);
+                playback.player.set_low_shelf(0.0, crate::player::DEFAULT_LOW_SHELF_HZ);
+                playback.player.set_high_shelf(0.0, crate::player::DEFAULT_HIGH_SHELF_HZ);
                 playback.player.set_eq_preset(EqPreset::Flat);
             }
             Action::SetLyricStyle(style) => self.saved.lyric_style = style,

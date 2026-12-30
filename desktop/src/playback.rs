@@ -161,6 +161,8 @@ impl Playback {
         player.set_even_volume(saved.normalize_volume);
         player.set_eq_preset(saved.eq_preset);
         player.set_custom_bands(saved.custom_eq_gains);
+        player.set_low_shelf(saved.eq_low_shelf_db, saved.eq_low_shelf_hz);
+        player.set_high_shelf(saved.eq_high_shelf_db, saved.eq_high_shelf_hz);
         player.set_bass_boost(saved.bass_boost);
         player.set_spatial_audio(saved.spatial_audio);
         player.set_speed(saved.sound_speed);

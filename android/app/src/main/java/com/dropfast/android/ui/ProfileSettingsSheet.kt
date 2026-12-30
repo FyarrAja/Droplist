@@ -97,9 +97,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Menghapus total fitur Auto-Mix sesuai permintaan",
-    "Studio EQ & FX baru: kurva 7-band interaktif bercahaya, zona Sub/Bass-Vokal-Air, Tone Shaper cepat, dan kartu Sound Style 2×5",
-    "Ekspor .m3u8/.csv & Sinkron langsung dari link playlist Spotify, YouTube Music, Deezer, Apple Music, atau URL .m3u8/.csv + notifikasi update background"
+    "Audio lebih bersih: default EQ diubah ke Flat dengan true bit-clean bypass (tanpa HPF, widening, atau limiter saat Flat) dan true headroom penuh",
+    "Upgrade ke EQ 10-band ISO (31 Hz-16 kHz) dengan migrasi otomatis dari save 5/7-band lama",
+    "Kontrol Low Shelf & High Shelf terpisah (Gain dB + Cutoff Hz) dengan kurva biquad gabungan real-time dan proteksi speaker lebih lembut"
 )
 
 @Composable
@@ -126,6 +126,9 @@ fun ProfileSettingsSheet(
     onSyncPlaylistLink: (String) -> Unit = {},
     onSetEqPreset: (EqPreset) -> Unit,
     onSetCustomBand: (Int, Float) -> Unit = { _, _ -> },
+    onSetLowShelf: (Float, Float) -> Unit = { _, _ -> },
+    onSetHighShelf: (Float, Float) -> Unit = { _, _ -> },
+    onResetEqFlat: () -> Unit = {},
     onSetBassBoost: (Boolean, Int) -> Unit,
     onSetSpatialAudio: (Boolean) -> Unit,
     onSetSoundBypass: (Boolean) -> Unit = {},
@@ -306,6 +309,9 @@ fun ProfileSettingsSheet(
                                     library = library,
                                     onSetEqPreset = onSetEqPreset,
                                     onSetCustomBand = onSetCustomBand,
+                                    onSetLowShelf = onSetLowShelf,
+                                    onSetHighShelf = onSetHighShelf,
+                                    onResetEqFlat = onResetEqFlat,
                                     onSetBassBoost = onSetBassBoost,
                                     onSetSpatialAudio = onSetSpatialAudio,
                                     onSetSoundBypass = onSetSoundBypass,

@@ -4393,9 +4393,46 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let accent = accent_color(app, ui.ctx());
     let tab_id = Id::new("eq-studio-tab");
     let studio_tab = ui.ctx().data_mut(|d| *d.get_temp_mut_or(tab_id, 0u8)).min(1);
-    let curve_h = 192.0;
+    let active_g = if app.saved.eq_preset == EqPreset::Custom {
+        let mut g = app.saved.custom_eq_gains;
+        if app.saved.bass_boost {
+            g[0] += 3.0;
+            g[1] += 2.2;
+            g[2] += 1.0;
+            g[3] -= 0.5;
+        }
+        g
+    } else {
+        app.saved.eq_preset.band_gains(!is_auto && app.saved.bass_boost)
+    };
+    let ls_db = app.saved.eq_low_shelf_db;
+    let ls_hz = app.saved.eq_low_shelf_hz;
+    let hs_db = app.saved.eq_high_shelf_db;
+    let hs_hz = app.saved.eq_high_shelf_hz;
+    let fx_active = app.saved.spatial_audio
+        || app.saved.sound_reverb > 0.005
+        || app.saved.sound_filter < 0.99
+        || app.saved.sound_lofi
+        || app.saved.sound_8d
+        || (app.saved.sound_speed - 1.0).abs() > 0.005;
+    let eq_active = active_g.iter().any(|v| v.abs() >= 0.05) || ls_db.abs() >= 0.05 || hs_db.abs() >= 0.05;
+    let is_pure = app.sound_bypass || (!eq_active && !fx_active);
+    let headroom_db = if eq_active && !app.sound_bypass {
+        crate::player::compute_headroom_db(active_g, ls_db, ls_hz, hs_db, hs_hz, 48_000.0)
+    } else {
+        0.0
+    };
+    let status_text = if is_pure {
+        "Pure bypass".to_owned()
+    } else if headroom_db < -0.05 {
+        format!("Headroom {headroom_db:.1} dB")
+    } else {
+        "DSP active".to_owned()
+    };
+    let curve_h = 208.0;
+    let shelf_h = 112.0;
     let body_h = if studio_tab == 0 {
-        SETTING_ROW + 4.0 + curve_h + 8.0 + 26.0 + 10.0 + 3.0 * 36.0 + 8.0 + 38.0 + 8.0
+        SETTING_ROW + 6.0 + curve_h + 8.0 + shelf_h + 8.0 + 26.0 + 8.0 + 3.0 * 36.0 + 8.0 + 38.0 + 8.0
     } else {
         26.0 + 6.0 + 96.0 + 12.0 + 3.0 * 36.0 + 10.0 + 84.0 + 8.0
     };
@@ -4405,7 +4442,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let size = vec2(width, SETTING_ROW);
 
         let (top_row, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
-        let seg_w = (width - 140.0).min(280.0);
+        let seg_w = (width - 270.0).clamp(180.0, 260.0);
         let seg_rect = Rect::from_min_size(pos2(top_row.left() + 10.0, top_row.center().y - 16.0), vec2(seg_w, 32.0));
         ui.painter().rect(seg_rect, 16.0, veil(0.08), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
         let tw = (seg_w - 6.0) / 2.0;
@@ -4421,7 +4458,18 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 ui.ctx().data_mut(|d| d.insert_temp(tab_id, idx));
             }
         }
-        let ab_rect = Rect::from_min_size(pos2(top_row.right() - 120.0, top_row.center().y - 15.0), vec2(110.0, 30.0));
+        let ab_rect = Rect::from_min_size(pos2(top_row.right() - 116.0, top_row.center().y - 15.0), vec2(106.0, 30.0));
+        let st_rect = Rect::from_min_size(pos2(ab_rect.left() - 126.0, top_row.center().y - 13.0), vec2(118.0, 26.0));
+        if st_rect.left() > seg_rect.right() + 8.0 {
+            ui.painter().rect(
+                st_rect,
+                13.0,
+                if is_pure { accent.gamma_multiply(0.14) } else { veil(0.07) },
+                Stroke::new(1.0_f32, if is_pure { accent.gamma_multiply(0.45) } else { veil(0.14) }),
+                StrokeKind::Inside,
+            );
+            ui.painter().text(st_rect.center(), Align2::CENTER_CENTER, &status_text, medium(10.5), if is_pure { accent } else { MUTED });
+        }
         let ab_resp = ui.interact(ab_rect, Id::new("sound-ab-bypass"), Sense::click());
         ui.painter().rect(
             ab_rect,
@@ -4445,25 +4493,74 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
         if studio_tab == 0 {
             eq_preset_row(ui, size, app.saved.eq_preset, out);
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             eq_curve_row(
                 ui,
                 vec2(width, curve_h),
                 app.saved.eq_preset,
                 app.saved.custom_eq_gains,
+                ls_db,
+                ls_hz,
+                hs_db,
+                hs_hz,
                 !is_auto && app.saved.bass_boost,
                 out,
             );
             ui.add_space(8.0);
-            let active_g = if app.saved.eq_preset == EqPreset::Custom {
-                app.saved.custom_eq_gains
-            } else {
-                app.saved.eq_preset.band_gains(!is_auto && app.saved.bass_boost)
-            };
-            let m_bass = (active_g[0] + active_g[1]) * 0.5;
-            let m_vocal = (active_g[3] + active_g[4]) * 0.5;
-            let m_air = (active_g[5] + active_g[6]) * 0.5;
             let fmt_db = |v: f32| if v > 0.05 { format!("+{v:.1} dB") } else if v < -0.05 { format!("{v:.1} dB") } else { "0.0 dB".to_owned() };
+            let fmt_hz = |v: f32| if v >= 1000.0 { format!("{:.1} kHz", v / 1000.0) } else { format!("{v:.0} Hz") };
+            let sh_gap = 8.0_f32;
+            let sh_w = (width - 20.0 - sh_gap) * 0.5;
+            let (sh_slot, _) = ui.allocate_exact_size(vec2(width, shelf_h), Sense::hover());
+            for (col, (title, gain, mn_hz, mx_hz, hz, def_hz, is_high)) in [
+                ("Low shelf", ls_db, 40.0_f32, 250.0_f32, ls_hz, crate::player::DEFAULT_LOW_SHELF_HZ, false),
+                ("High shelf", hs_db, 3500.0_f32, 16000.0_f32, hs_hz, crate::player::DEFAULT_HIGH_SHELF_HZ, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = sh_slot.left() + 10.0 + col as f32 * (sh_w + sh_gap);
+                let box_r = Rect::from_min_size(pos2(x, sh_slot.top()), vec2(sh_w, shelf_h));
+                ui.painter().rect(
+                    box_r,
+                    12.0,
+                    glass(255, 255, 255, 10),
+                    Stroke::new(1.0_f32, if gain.abs() >= 0.05 { accent.gamma_multiply(0.40) } else { veil(0.11) }),
+                    StrokeKind::Inside,
+                );
+                label(ui, pos2(box_r.left() + 12.0, box_r.top() + 16.0), Align2::LEFT_CENTER, title, bold(11.5), TEXT, sh_w - 72.0);
+                let rst = Rect::from_min_size(pos2(box_r.right() - 56.0, box_r.top() + 6.0), vec2(46.0, 20.0));
+                let rresp = ui.interact(rst, Id::new(("shelf-rst", title)), Sense::click());
+                ui.painter().rect(rst, 10.0, veil(0.07 + 0.05 * hover_of(ui, &rresp)), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                ui.painter().text(rst.center(), Align2::CENTER_CENTER, "0 dB", sans(9.5), if gain.abs() >= 0.05 { TEXT } else { FAINT });
+                if rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if is_high {
+                        out.push(Action::SetHighShelf(0.0, def_hz));
+                    } else {
+                        out.push(Action::SetLowShelf(0.0, def_hz));
+                    }
+                }
+                let g_rect = Rect::from_min_size(pos2(box_r.left() + 10.0, box_r.top() + 30.0), vec2(sh_w - 20.0, 34.0));
+                if let Some(next_g) = compact_mix_slider(ui, g_rect, Id::new(("shelf-db", title)), "Gain", &fmt_db(gain), gain, -12.0, 12.0, 0.0, accent) {
+                    if is_high {
+                        out.push(Action::SetHighShelf(next_g, hz));
+                    } else {
+                        out.push(Action::SetLowShelf(next_g, hz));
+                    }
+                }
+                let h_rect = Rect::from_min_size(pos2(box_r.left() + 10.0, box_r.top() + 68.0), vec2(sh_w - 20.0, 34.0));
+                if let Some(next_hz) = compact_mix_slider(ui, h_rect, Id::new(("shelf-hz", title)), "Cutoff", &fmt_hz(hz), hz, mn_hz, mx_hz, def_hz, accent) {
+                    if is_high {
+                        out.push(Action::SetHighShelf(gain, next_hz));
+                    } else {
+                        out.push(Action::SetLowShelf(gain, next_hz));
+                    }
+                }
+            }
+            ui.add_space(8.0);
+            let m_bass = (active_g[0] + active_g[1] + active_g[2]) / 3.0;
+            let m_vocal = (active_g[5] + active_g[6] + active_g[7]) / 3.0;
+            let m_air = (active_g[8] + active_g[9]) * 0.5;
             let zgap = 8.0_f32;
             let zw = (width - 20.0 - zgap * 2.0) / 3.0;
             let (zr, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
@@ -4481,25 +4578,27 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 label(ui, pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, lbl, medium(10.5), MUTED, zw * 0.52);
                 label(ui, pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, &fmt_db(val), bold(10.5), if lit { accent } else { FAINT }, zw * 0.45);
             }
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             let slider_w = width - 20.0;
             for (idx, (lbl, val)) in [("Bass", m_bass), ("Vocal", m_vocal), ("Air / Treble", m_air)].into_iter().enumerate() {
                 let (sr, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
                 let r = Rect::from_min_size(pos2(sr.left() + 10.0, sr.top()), vec2(slider_w, 36.0));
-                if let Some(next) = compact_mix_slider(ui, r, Id::new(("eq-macro", lbl)), lbl, &fmt_db(val), val, -9.0, 9.0, 0.0, accent) {
+                if let Some(next) = compact_mix_slider(ui, r, Id::new(("eq-macro", lbl)), lbl, &fmt_db(val), val, -12.0, 12.0, 0.0, accent) {
                     match idx {
                         0 => {
                             out.push(Action::SetCustomEqBand(0, next));
-                            out.push(Action::SetCustomEqBand(1, (next * 0.85).clamp(-9.0, 9.0)));
-                            out.push(Action::SetCustomEqBand(2, (next * 0.35).clamp(-9.0, 9.0)));
+                            out.push(Action::SetCustomEqBand(1, (next * 0.95).clamp(-12.0, 12.0)));
+                            out.push(Action::SetCustomEqBand(2, (next * 0.7).clamp(-12.0, 12.0)));
+                            out.push(Action::SetCustomEqBand(3, (next * 0.25).clamp(-12.0, 12.0)));
                         }
                         1 => {
-                            out.push(Action::SetCustomEqBand(3, (next * 0.9).clamp(-9.0, 9.0)));
-                            out.push(Action::SetCustomEqBand(4, next));
+                            out.push(Action::SetCustomEqBand(5, (next * 0.75).clamp(-12.0, 12.0)));
+                            out.push(Action::SetCustomEqBand(6, next));
+                            out.push(Action::SetCustomEqBand(7, (next * 0.85).clamp(-12.0, 12.0)));
                         }
                         _ => {
-                            out.push(Action::SetCustomEqBand(5, (next * 0.85).clamp(-9.0, 9.0)));
-                            out.push(Action::SetCustomEqBand(6, next));
+                            out.push(Action::SetCustomEqBand(8, (next * 0.85).clamp(-12.0, 12.0)));
+                            out.push(Action::SetCustomEqBand(9, next));
                         }
                     }
                 }
@@ -4511,7 +4610,7 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             let qpads = [
                 ("Bass boost", app.saved.bass_boost, Action::BassBoost(!app.saved.bass_boost)),
                 ("Spatial wide", app.saved.spatial_audio, Action::SpatialAudio(!app.saved.spatial_audio)),
-                ("Reset Flat", app.saved.eq_preset == EqPreset::Flat, Action::ResetCustomEq),
+                ("Reset Flat", !eq_active && app.saved.eq_preset == EqPreset::Flat, Action::ResetCustomEq),
             ];
             for (col, (name, active, act)) in qpads.into_iter().enumerate() {
                 let x = pr.left() + 10.0 + col as f32 * (pad_w + pad_gap);
@@ -4604,12 +4703,23 @@ fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             }
         }
     });
-    let text = "Drag any dot on the 7-band EQ curve (-9 to +9 dB), use Bass / Vocal / Air for fast tuning, or double-click any slider to reset.";
+    let text = "Flat runs bit-clean bypass (zero HPF, widening, or limiter). Drag 10-band EQ nodes (-12 to +12 dB), tune Low/High shelves, or double-click to reset.";
     let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
     label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
 }
 
-fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7], bass_boost: bool, out: &mut Vec<Action>) {
+fn eq_curve_row(
+    ui: &mut Ui,
+    size: Vec2,
+    preset: EqPreset,
+    custom_gains: [f32; crate::player::EQ_BANDS],
+    low_shelf_db: f32,
+    low_shelf_hz: f32,
+    high_shelf_db: f32,
+    high_shelf_hz: f32,
+    bass_boost: bool,
+    out: &mut Vec<Action>,
+) {
     let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
     let panel = slot.shrink2(vec2(12.0, 2.0));
     ui.painter().rect(
@@ -4627,18 +4737,19 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
     let gains = if preset == EqPreset::Custom {
         let mut g = custom_gains;
         if bass_boost {
-            g[0] += 2.6;
-            g[1] += 1.4;
-            g[2] -= 0.8;
+            g[0] += 3.0;
+            g[1] += 2.2;
+            g[2] += 1.0;
+            g[3] -= 0.5;
         }
         g
     } else {
         preset.band_gains(bass_boost)
     };
-    let max_db = 9.0_f32;
+    let max_db = 12.0_f32;
     let tick_db = 6.0_f32;
     let left_pad = 44.0;
-    let right_pad = 24.0;
+    let right_pad = 22.0;
     let x_start = panel.left() + left_pad;
     let x_end = panel.right() - right_pad;
     let plot_w = (x_end - x_start).max(1.0);
@@ -4646,18 +4757,21 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
     let bottom = panel.bottom() - 28.0;
     let mid_y = (top + bottom) * 0.5;
     let half_h = (bottom - top) * 0.5;
+    let min_ln = 22.0_f32.ln();
+    let max_ln = 19000.0_f32.ln();
+    let x_for_hz = |hz: f32| x_start + (((hz.clamp(22.0, 19000.0).ln() - min_ln) / (max_ln - min_ln)).clamp(0.0, 1.0)) * plot_w;
 
     let title = if preset == EqPreset::Auto {
-        "Adaptive 7-band EQ"
+        "Adaptive 10-band EQ + Shelves"
     } else {
-        "7-band EQ response"
+        "10-band ISO EQ + Shelves"
     };
     let subtitle = if preset == EqPreset::Auto {
-        "Baseline curve · shifts live per song"
-    } else if bass_boost {
-        "Custom curve · Deep bass active"
+        "Real biquad curve · smooth per-song trim"
+    } else if low_shelf_db.abs() >= 0.05 || high_shelf_db.abs() >= 0.05 {
+        "Combined 10-band + Low/High Shelf response"
     } else {
-        "Studio curve · dB gain"
+        "True headroom · dB magnitude response"
     };
     label(
         ui,
@@ -4666,7 +4780,7 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
         title,
         medium(11.5),
         TEXT,
-        panel.width() * 0.5,
+        panel.width() * 0.52,
     );
     label(
         ui,
@@ -4675,12 +4789,12 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
         subtitle,
         sans(10.5),
         FAINT,
-        panel.width() * 0.5,
+        panel.width() * 0.46,
     );
 
-    for (db, alpha, lbl_color) in [(tick_db, 0.06, FAINT), (0.0, 0.16, MUTED), (-tick_db, 0.06, FAINT)] {
+    for (db, alpha, lbl_color) in [(tick_db, 0.07, FAINT), (0.0, 0.18, MUTED), (-tick_db, 0.07, FAINT)] {
         let y = (mid_y - (db / max_db) * half_h).clamp(top, bottom);
-        ui.painter().hline(x_start..=x_end, y, Stroke::new(1.0, veil(alpha)));
+        ui.painter().hline(x_start..=x_end, y, Stroke::new(1.0_f32, veil(alpha)));
         let txt = if db > 0.0 {
             format!("+{db:.0}")
         } else if db < 0.0 {
@@ -4692,11 +4806,8 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
             .text(pos2(x_start - 8.0, y), Align2::RIGHT_CENTER, txt, sans(9.5), lbl_color);
     }
 
-    let n = gains.len();
-    let knot_inset = 20.0;
-    let knot_span = (plot_w - 2.0 * knot_inset).max(1.0);
-    let mut knots = Vec::with_capacity(n);
-    let mut shown_gains = Vec::with_capacity(n);
+    let mut knots = Vec::with_capacity(crate::player::EQ_BANDS);
+    let mut shown_gains = [0.0_f32; crate::player::EQ_BANDS];
     ui.painter().text(
         pos2(x_start - 8.0, panel.bottom() - 12.0),
         Align2::RIGHT_CENTER,
@@ -4707,50 +4818,32 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
     for (idx, (&db, hz)) in gains.iter().zip(crate::player::EQ_LABELS).enumerate() {
         let shown = ui
             .ctx()
-            .animate_value_with_time(Id::new(("eq-bar", idx)), db.clamp(-8.2, 8.2), 0.24);
-        let t = if n > 1 { idx as f32 / (n - 1) as f32 } else { 0.5 };
-        let cx = x_start + knot_inset + knot_span * t;
+            .animate_value_with_time(Id::new(("eq-bar-10", idx)), db.clamp(-12.0, 12.0), 0.18);
+        shown_gains[idx] = shown;
+        let cx = x_for_hz(crate::player::EQ_FREQS[idx]);
         let tip_y = (mid_y - (shown / max_db) * half_h).clamp(top, bottom);
-        ui.painter().vline(cx, top..=bottom, Stroke::new(1.0, veil(0.05)));
+        ui.painter().vline(cx, top..=bottom, Stroke::new(1.0_f32, veil(0.05)));
         ui.painter()
-            .text(pos2(cx, panel.bottom() - 12.0), Align2::CENTER_CENTER, hz, sans(10.0), FAINT);
+            .text(pos2(cx, panel.bottom() - 12.0), Align2::CENTER_CENTER, hz, sans(9.5), FAINT);
         knots.push(pos2(cx, tip_y));
-        shown_gains.push(shown);
     }
 
-    let mut spline = Vec::with_capacity(n * 12 + 2);
-    spline.push(pos2(x_start, knots[0].y));
-    const STEPS: usize = 12;
-    for i in 0..n.saturating_sub(1) {
-        let p0 = knots[i.saturating_sub(1)];
-        let p1 = knots[i];
-        let p2 = knots[i + 1];
-        let p3 = knots[(i + 2).min(n - 1)];
-        for s in 0..STEPS {
-            let t = s as f32 / STEPS as f32;
-            let t2 = t * t;
-            let t3 = t2 * t;
-            let x = 0.5
-                * ((2.0 * p1.x)
-                    + (-p0.x + p2.x) * t
-                    + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2
-                    + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3);
-            let y = 0.5
-                * ((2.0 * p1.y)
-                    + (-p0.y + p2.y) * t
-                    + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2
-                    + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3);
-            spline.push(pos2(x, y.clamp(top, bottom)));
-        }
+    let samples = 96usize;
+    let mut curve = Vec::with_capacity(samples + 1);
+    for s in 0..=samples {
+        let t = s as f32 / samples as f32;
+        let freq = (min_ln + (max_ln - min_ln) * t).exp();
+        let db = crate::player::compute_eq_curve_db(shown_gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, 48_000.0, freq);
+        let x = x_start + t * plot_w;
+        let y = (mid_y - (db / max_db) * half_h).clamp(top, bottom);
+        curve.push(pos2(x, y));
     }
-    spline.push(knots[n - 1]);
-    spline.push(pos2(x_end, knots[n - 1].y));
 
     let mut fill_mesh = egui::Mesh::default();
     let bot_col = ACCENT.gamma_multiply(0.0);
-    for (i, &pt) in spline.iter().enumerate() {
+    for (i, &pt) in curve.iter().enumerate() {
         let height_ratio = ((bottom - pt.y) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
-        let top_col = ACCENT.gamma_multiply(0.08 + 0.18 * height_ratio);
+        let top_col = ACCENT.gamma_multiply(0.06 + 0.18 * height_ratio);
         fill_mesh.colored_vertex(pt, top_col);
         fill_mesh.colored_vertex(pos2(pt.x, bottom), bot_col);
         if i > 0 {
@@ -4761,12 +4854,12 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
     }
     ui.painter().add(Shape::mesh(fill_mesh));
     ui.painter()
-        .add(Shape::line(spline.clone(), Stroke::new(5.5, ACCENT.gamma_multiply(0.16))));
-    ui.painter().add(Shape::line(spline, Stroke::new(2.2, ACCENT)));
+        .add(Shape::line(curve.clone(), Stroke::new(5.0_f32, ACCENT.gamma_multiply(0.16))));
+    ui.painter().add(Shape::line(curve, Stroke::new(2.2_f32, ACCENT)));
 
     for (idx, (pt, shown)) in knots.into_iter().zip(shown_gains).enumerate() {
-        let hit = Rect::from_center_size(pos2(pt.x, mid_y), vec2(32.0, (bottom - top).max(40.0) + 16.0));
-        let resp = ui.interact(hit, Id::new(("eq-drag-band", idx)), Sense::click_and_drag());
+        let hit = Rect::from_center_size(pos2(pt.x, mid_y), vec2(26.0, (bottom - top).max(40.0) + 16.0));
+        let resp = ui.interact(hit, Id::new(("eq-drag-band-10", idx)), Sense::click_and_drag());
         point_at(&resp);
         if resp.double_clicked() {
             out.push(Action::SetCustomEqBand(idx, 0.0));
@@ -4774,12 +4867,14 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
             && let Some(ptr) = resp.interact_pointer_pos()
         {
             let norm = ((mid_y - ptr.y) / half_h.max(1.0)).clamp(-1.0, 1.0);
-            out.push(Action::SetCustomEqBand(idx, norm * 9.0));
+            out.push(Action::SetCustomEqBand(idx, norm * 12.0));
         }
         let active = resp.hovered() || resp.dragged();
-        ui.painter().circle_filled(pt, if active { 8.0 } else { 6.0 }, ACCENT.gamma_multiply(0.24));
-        ui.painter().circle_filled(pt, if active { 4.8 } else { 3.8 }, ACCENT);
-        ui.painter().circle_filled(pt, 1.8, ON_ACCENT);
+        let node_y = (mid_y - (crate::player::compute_eq_curve_db(shown_gains, low_shelf_db, low_shelf_hz, high_shelf_db, high_shelf_hz, 48_000.0, crate::player::EQ_FREQS[idx]) / max_db) * half_h).clamp(top, bottom);
+        let draw_pt = pos2(pt.x, node_y);
+        ui.painter().circle_filled(draw_pt, if active { 7.5 } else { 5.5 }, ACCENT.gamma_multiply(0.24));
+        ui.painter().circle_filled(draw_pt, if active { 4.6 } else { 3.5 }, ACCENT);
+        ui.painter().circle_filled(draw_pt, 1.6, ON_ACCENT);
         let db_text = if shown.abs() < 0.05 {
             "0".to_owned()
         } else if shown > 0.0 {
@@ -4788,15 +4883,15 @@ fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, custom_gains: [f32; 7
             format!("{shown:.1}")
         };
         let label_y = if shown >= 0.0 {
-            (pt.y - 13.0).max(panel.top() + 31.0)
+            (draw_pt.y - 12.0).max(panel.top() + 31.0)
         } else {
-            (pt.y + 13.0).min(bottom - 4.0)
+            (draw_pt.y + 12.0).min(bottom - 4.0)
         };
         ui.painter().text(
-            pos2(pt.x, label_y),
+            pos2(draw_pt.x, label_y),
             Align2::CENTER_CENTER,
             db_text,
-            medium(9.5),
+            medium(9.0),
             if shown.abs() < 0.05 { FAINT } else { TEXT },
         );
     }

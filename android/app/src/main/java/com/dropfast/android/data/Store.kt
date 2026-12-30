@@ -3,7 +3,10 @@ package com.dropfast.android.data
 import android.content.Context
 import com.dropfast.android.model.AccentTheme
 import com.dropfast.android.model.BackdropMode
+import com.dropfast.android.model.DEFAULT_HIGH_SHELF_HZ
+import com.dropfast.android.model.DEFAULT_LOW_SHELF_HZ
 import com.dropfast.android.model.EqPreset
+import com.dropfast.android.model.migrateEqBands10
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
@@ -37,7 +40,11 @@ class DropfastStore(context: Context) {
                     val loaded = json.decodeFromString<PersistedLibrary>(c.readText())
                     return loaded.copy(
                         backdropDim = loaded.backdropDim.coerceIn(0.08f, 0.80f),
-                        customBandsDb = loaded.resolvedBands7()
+                        customBandsDb = loaded.resolvedBands10(),
+                        eqLowShelfDb = loaded.eqLowShelfDb.coerceIn(-12f, 12f),
+                        eqLowShelfHz = loaded.eqLowShelfHz.coerceIn(40f, 250f),
+                        eqHighShelfDb = loaded.eqHighShelfDb.coerceIn(-12f, 12f),
+                        eqHighShelfHz = loaded.eqHighShelfHz.coerceIn(3500f, 16000f)
                     )
                 }
             }
@@ -148,15 +155,46 @@ class DropfastStore(context: Context) {
     }
 
     fun setEqPreset(preset: EqPreset) {
-        val nextCustom = if (preset == EqPreset.CUSTOM) _state.value.resolvedBands7() else preset.gainsDb
+        val nextCustom = if (preset == EqPreset.CUSTOM) _state.value.resolvedBands10() else preset.gainsDb
         commit(_state.value.copy(eqPreset = preset, customBandsDb = nextCustom))
     }
 
     fun setCustomBand(index: Int, db: Float) {
         val cur = _state.value
-        val next = cur.resolvedBands7().toMutableList()
-        if (index in 0..6) next[index] = db.coerceIn(-12f, 12f)
+        val next = cur.resolvedBands10().toMutableList()
+        if (index in 0..9) next[index] = db.coerceIn(-12f, 12f)
         commit(cur.copy(eqPreset = EqPreset.CUSTOM, customBandsDb = next))
+    }
+
+    fun setLowShelf(db: Float, hz: Float) {
+        commit(
+            _state.value.copy(
+                eqLowShelfDb = db.coerceIn(-12f, 12f),
+                eqLowShelfHz = hz.coerceIn(40f, 250f)
+            )
+        )
+    }
+
+    fun setHighShelf(db: Float, hz: Float) {
+        commit(
+            _state.value.copy(
+                eqHighShelfDb = db.coerceIn(-12f, 12f),
+                eqHighShelfHz = hz.coerceIn(3500f, 16000f)
+            )
+        )
+    }
+
+    fun resetEqFlat() {
+        commit(
+            _state.value.copy(
+                eqPreset = EqPreset.FLAT,
+                customBandsDb = List(10) { 0f },
+                eqLowShelfDb = 0f,
+                eqLowShelfHz = DEFAULT_LOW_SHELF_HZ,
+                eqHighShelfDb = 0f,
+                eqHighShelfHz = DEFAULT_HIGH_SHELF_HZ
+            )
+        )
     }
 
     fun setBassBoost(enabled: Boolean, strength: Int = _state.value.bassStrength) {
@@ -237,7 +275,11 @@ class DropfastStore(context: Context) {
                 soundLofi = data.soundLofi,
                 sound8d = data.sound8d,
                 eqPreset = data.eqPreset,
-                customBandsDb = if (data.customBandsDb.size >= 7) data.customBandsDb.take(7) else cur.customBandsDb,
+                customBandsDb = migrateEqBands10(data.customBandsDb),
+                eqLowShelfDb = data.eqLowShelfDb.coerceIn(-12f, 12f),
+                eqLowShelfHz = data.eqLowShelfHz.coerceIn(40f, 250f),
+                eqHighShelfDb = data.eqHighShelfDb.coerceIn(-12f, 12f),
+                eqHighShelfHz = data.eqHighShelfHz.coerceIn(3500f, 16000f),
                 accentTheme = data.accentTheme,
                 lyricStyle = data.lyricStyle,
                 blockAiMusic = data.blockAiMusic,

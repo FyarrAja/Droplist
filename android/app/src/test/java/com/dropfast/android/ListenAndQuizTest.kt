@@ -1,5 +1,6 @@
 package com.dropfast.android
 
+import com.dropfast.android.audio.DropfastDspProcessor
 import com.dropfast.android.data.DEFAULT_RELAY_URL
 import com.dropfast.android.data.LanguageBucket
 import com.dropfast.android.data.ListenRelayClient
@@ -15,10 +16,12 @@ import com.dropfast.android.data.parseM3u
 import com.dropfast.android.data.smartOrderRadio
 import com.dropfast.android.data.smartShuffleUpcoming
 import com.dropfast.android.model.AccentTheme
+import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
+import com.dropfast.android.model.migrateEqBands10
 import com.dropfast.android.ui.buildQuizRound
 import com.dropfast.android.ui.filterHzReadout
 import org.junit.Assert.assertEquals
@@ -145,5 +148,23 @@ class ListenAndQuizTest {
         val dzJson = """{"title":"Chill","tracks":{"data":[{"title":"Snooze","artist":{"name":"SZA"}}]}}"""
         val dz = PlaylistLinkSync.parseDeezerPlaylistJson(dzJson)
         assertEquals(listOf("SZA - Snooze"), dz!!.queries)
+    }
+
+    @Test
+    fun tenBandEqMigrationShelvesAndTrueHeadroomWork() {
+        assertEquals(EqPreset.FLAT, PersistedLibrary().eqPreset)
+        assertEquals(false, PersistedLibrary().spatialAudio)
+        val m7 = migrateEqBands10(listOf(2f, 1f, -1f, 0f, 1f, 2f, 3f))
+        assertEquals(10, m7.size)
+        assertEquals(2f, m7.first(), 0.01f)
+        assertEquals(3f, m7.last(), 0.01f)
+        val m5 = migrateEqBands10(listOf(-2f, 0f, 2f, 0f, 4f))
+        assertEquals(10, m5.size)
+        val flat = List(10) { 0f }
+        assertEquals(0f, DropfastDspProcessor.computeHeadroomDb(flat, 0f, 100f, 0f, 8000f), 0.01f)
+        val lsHr = DropfastDspProcessor.computeHeadroomDb(flat, 6f, 100f, 0f, 8000f)
+        assertTrue("expected true headroom <= -5.5 dB, got $lsHr", lsHr <= -5.5f)
+        assertTrue(DropfastDspProcessor.computeCurveDb(flat, 6f, 120f, 0f, 8000f, 45f) > 4f)
+        assertTrue(DropfastDspProcessor.computeCurveDb(flat, 0f, 120f, 6f, 7000f, 14000f) > 4f)
     }
 }

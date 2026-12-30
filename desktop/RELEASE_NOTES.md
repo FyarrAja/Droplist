@@ -1,8 +1,10 @@
-- Completely removed Auto-Mix / Deck B transitions on both Desktop and Android
-- Upgraded **Sound & EQ** into a sleek 2-tab Studio (`Equalizer` | `Effects`):
-  - Tall glowing interactive 7-band EQ curve (`-9` to `+9 dB`) with active-band readout, live `Sub / Bass`, `Vocal`, and `Air` zone indicators, and 3 one-finger quick tone shapers
-  - Clean 2×5 Sound Style cards with subtitles, precision sliders, FX pads, and one-tap `Reset FX`
-- Cross-Platform **Playlist Export & Link Sync**:
-  - Export playlists/collections or your library as universal **`.m3u8`** or **`.csv`** (Spotify / Apple Music / TuneMyMusic / Soundiiz / VLC)
-  - Paste any public **YouTube Music, Spotify, Deezer, Apple Music, or `.m3u8`/`.csv` link** to sync tracks directly into your queue (plus local `.m3u`/`.m3u8`/`.csv` file import)
-- Android: keeps background `JobScheduler` update notifications (`±15 min`) and cleaned-up Listen Together room codes (`XXXX-XXXX`)
+- **Pure Audio Clarity (Bit-Clean Default)**:
+  - Switched default EQ to **`Flat`** and default **Spatial Audio** to **`OFF`** on Desktop & Android so music plays transparent and uncolored out of the box
+  - Added **true bit-clean bypass** whenever Flat EQ, zero shelves, and no FX are active (zero HPF, zero widening, zero limiter)
+  - Replaced partial preamp trim (`38%`) with **full curve-sampled true headroom** computed across the combined 10-band + Low/High Shelf response, eliminating limiter pumping and keeping transients crisp
+  - Smoothed Auto-EQ adaptation on both platforms to prevent sudden filter jumps or crossover bleed
+- **10-Band ISO Graphic EQ + Low Shelf & High Shelf**:
+  - Upgraded from 7 bands to **10 ISO bands** (`31`, `62`, `125`, `250`, `500`, `1k`, `2k`, `4k`, `8k`, `16k` Hz) with automatic migration from older 5-band and 7-band saves
+  - Added independent **Low Shelf** (Gain `-12` to `+12 dB`, Cutoff `40-250 Hz`) and **High Shelf** (Gain `-12` to `+12 dB`, Cutoff `3.5-16 kHz`) controls on both Desktop and Android
+  - Updated the Sound & EQ Studio curve to render the **actual combined biquad magnitude response** in real time with a live `Pure` / `Headroom -X.X dB` indicator
+- Android: softened built-in speaker protection (no forced 300 Hz cut or 3.2/11.5 kHz boost) for more honest, cleaner sound

@@ -107,18 +107,34 @@ val WALLPAPER_GENRES = listOf(
     WallpaperGenre("All", "", "111")
 )
 
-// Exact Dropfast desktop 7-band profiles from tubefast/src/player.rs
-val EQ_BAND_LABELS = listOf("50", "110", "280", "1k", "3.2k", "7.5k", "12.5k")
+val EQ_BAND_LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+val EQ_BAND_FREQS = doubleArrayOf(31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
+val EQ_BAND_QS = doubleArrayOf(1.0, 1.35, 1.41, 1.41, 1.41, 1.41, 1.41, 1.41, 1.35, 1.0)
+const val DEFAULT_LOW_SHELF_HZ = 100f
+const val DEFAULT_HIGH_SHELF_HZ = 8000f
+
+fun migrateEqBands10(raw: List<Float>): List<Float> {
+    if (raw.size == 10) return raw.map { it.coerceIn(-12f, 12f) }
+    if (raw.isEmpty()) return List(10) { 0f }
+    val last = (raw.size - 1).toFloat()
+    return List(10) { i ->
+        val pos = (i / 9f) * last
+        val lo = pos.toInt().coerceIn(0, raw.lastIndex)
+        val hi = (lo + 1).coerceAtMost(raw.lastIndex)
+        val frac = pos - lo
+        (raw[lo] + (raw[hi] - raw[lo]) * frac).coerceIn(-12f, 12f)
+    }
+}
 
 @Serializable
 enum class EqPreset(val label: String, val gainsDb: List<Float>, val preampDb: Float) {
-    AUTO("Auto", listOf(2.2f, 1.9f, -1.6f, 0.2f, 1.8f, 1.6f, 2.2f), -0.4f),
-    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f),
-    HIFI("Hi-Fi", listOf(3.8f, 3.0f, -2.0f, 0.2f, 2.4f, 2.6f, 3.6f), -0.8f),
-    BASS("Bass", listOf(5.2f, 4.2f, -2.2f, -0.2f, 1.4f, 1.4f, 2.0f), -1.0f),
-    VOCAL("Vocal", listOf(-1.4f, -0.2f, -2.4f, 2.8f, 3.8f, 2.2f, 1.6f), -0.6f),
-    WARM("Warm", listOf(3.2f, 2.8f, 1.0f, 0.6f, -1.2f, -2.2f, -2.8f), -0.4f),
-    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f)
+    FLAT("Flat", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f),
+    AUTO("Auto", listOf(1.8f, 1.4f, 0.8f, -0.8f, -0.2f, 0f, 0.4f, 0.8f, 1.0f, 1.4f), 0f),
+    HIFI("Hi-Fi", listOf(2.8f, 2.4f, 1.2f, -1.0f, -0.6f, 0f, 0.6f, 1.2f, 1.8f, 2.2f), 0f),
+    BASS("Bass", listOf(4.8f, 3.8f, 2.0f, -1.2f, -0.8f, -0.2f, 0.4f, 0.8f, 1.0f, 1.4f), 0f),
+    VOCAL("Vocal", listOf(-0.8f, -0.4f, 0f, -1.2f, -0.4f, 1.4f, 2.2f, 2.0f, 1.0f, 1.2f), 0f),
+    WARM("Warm", listOf(2.4f, 2.0f, 1.4f, 0.6f, 0.2f, 0f, -0.6f, -1.2f, -1.8f, -2.2f), 0f),
+    CUSTOM("Custom", listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f), 0f)
 }
 
 @Serializable
@@ -179,8 +195,12 @@ data class PersistedLibrary(
     val lastPositionMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeat: RepeatMode = RepeatMode.OFF,
-    val eqPreset: EqPreset = EqPreset.AUTO,
-    val customBandsDb: List<Float> = listOf(0.8f, 0.4f, -0.6f, 0.2f, 0.7f, 0.5f, 0.8f),
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val customBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
+    val eqLowShelfDb: Float = 0f,
+    val eqLowShelfHz: Float = DEFAULT_LOW_SHELF_HZ,
+    val eqHighShelfDb: Float = 0f,
+    val eqHighShelfHz: Float = DEFAULT_HIGH_SHELF_HZ,
     val bassBoost: Boolean = false,
     val bassStrength: Int = 400,
     val spatialAudio: Boolean = false,
@@ -220,13 +240,8 @@ data class PersistedLibrary(
     val allSaved: List<TrackItem>
         get() = (savedCollections + accountCollections).distinctBy { it.browseId.ifBlank { it.key } }
 
-    fun resolvedBands7(): List<Float> {
+    fun resolvedBands10(): List<Float> {
         val raw = if (eqPreset == EqPreset.CUSTOM) customBandsDb else eqPreset.gainsDb
-        // Gracefully migrate legacy 5-band saves to 7-band desktop layout
-        return when {
-            raw.size >= 7 -> raw.take(7)
-            raw.size == 5 -> listOf(raw[0], (raw[0] + raw[1]) * 0.5f, raw[1], raw[2], raw[3], (raw[3] + raw[4]) * 0.5f, raw[4])
-            else -> EqPreset.AUTO.gainsDb
-        }
+        return migrateEqBands10(raw)
     }
 }

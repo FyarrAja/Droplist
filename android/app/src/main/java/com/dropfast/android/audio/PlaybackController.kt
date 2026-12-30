@@ -502,6 +502,21 @@ class PlaybackController(
         DropfastPlaybackService.instance?.applyAudioEffects()
     }
 
+    fun setLowShelf(db: Float, hz: Float) {
+        store.setLowShelf(db, hz)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun setHighShelf(db: Float, hz: Float) {
+        store.setHighShelf(db, hz)
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
+    fun resetEqFlat() {
+        store.resetEqFlat()
+        DropfastPlaybackService.instance?.applyAudioEffects()
+    }
+
     fun setBassBoost(enabled: Boolean, strength: Int = store.state.value.bassStrength) {
         store.setBassBoost(enabled, strength)
         DropfastPlaybackService.instance?.applyAudioEffects()
