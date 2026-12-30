@@ -127,6 +127,219 @@ impl EqPreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundStyle {
+    #[default]
+    Original,
+    HeavyBass,
+    Clear,
+    Gentle,
+    Concert,
+    Spatial8D,
+    LoFi,
+    SlowedReverb,
+    SpedUp,
+    Nightcore,
+}
+
+impl SoundStyle {
+    pub const ALL: [Self; 10] = [
+        Self::Original,
+        Self::HeavyBass,
+        Self::Clear,
+        Self::Gentle,
+        Self::Concert,
+        Self::Spatial8D,
+        Self::LoFi,
+        Self::SlowedReverb,
+        Self::SpedUp,
+        Self::Nightcore,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::HeavyBass => "Heavy bass",
+            Self::Clear => "Clear",
+            Self::Gentle => "Gentle",
+            Self::Concert => "Concert",
+            Self::Spatial8D => "8D",
+            Self::LoFi => "Lo-fi",
+            Self::SlowedReverb => "Slowed + reverb",
+            Self::SpedUp => "Sped up",
+            Self::Nightcore => "Nightcore",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Original => "Uncolored sound",
+            Self::HeavyBass => "Deep punchy lows",
+            Self::Clear => "Crisp vocal detail",
+            Self::Gentle => "Soft late-night tone",
+            Self::Concert => "Wide hall ambience",
+            Self::Spatial8D => "Rotating stereo orbit",
+            Self::LoFi => "Warm vintage roll-off",
+            Self::SlowedReverb => "0.86x tape + lush hall",
+            Self::SpedUp => "1.16x crisp tempo",
+            Self::Nightcore => "1.24x bright & fast",
+        }
+    }
+
+    pub fn profile(self) -> (EqPreset, bool, bool, f32, f32, bool, bool) {
+        match self {
+            Self::Original => (EqPreset::Flat, false, false, 1.0, 0.0, false, false),
+            Self::HeavyBass => (EqPreset::Bass, true, true, 1.0, 0.0, false, false),
+            Self::Clear => (EqPreset::Vocal, false, true, 1.0, 0.0, false, false),
+            Self::Gentle => (EqPreset::Warm, false, false, 1.0, 0.08, false, false),
+            Self::Concert => (EqPreset::HiFi, false, true, 1.0, 0.42, false, false),
+            Self::Spatial8D => (EqPreset::HiFi, false, true, 1.0, 0.24, false, true),
+            Self::LoFi => (EqPreset::Warm, false, false, 0.96, 0.18, true, false),
+            Self::SlowedReverb => (EqPreset::Warm, true, true, 0.86, 0.46, false, false),
+            Self::SpedUp => (EqPreset::HiFi, false, true, 1.16, 0.0, false, false),
+            Self::Nightcore => (EqPreset::Vocal, false, true, 1.24, 0.06, false, false),
+        }
+    }
+
+    pub fn curve_points(self) -> [f32; 7] {
+        match self {
+            Self::Original => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            Self::HeavyBass => [0.95, 0.65, -0.2, 0.0, 0.1, 0.15, 0.25],
+            Self::Clear => [-0.25, -0.1, 0.0, 0.85, 0.55, 0.25, 0.35],
+            Self::Gentle => [0.2, 0.35, 0.45, 0.35, 0.1, -0.2, -0.35],
+            Self::Concert => [0.45, 0.15, -0.25, 0.05, 0.25, 0.55, 0.72],
+            Self::Spatial8D => [0.0, 0.55, 0.2, -0.45, 0.4, -0.35, 0.15],
+            Self::LoFi => [0.45, 0.55, 0.25, -0.05, -0.35, -0.65, -0.85],
+            Self::SlowedReverb => [0.55, 0.25, -0.15, -0.35, -0.1, 0.35, 0.65],
+            Self::SpedUp => [-0.4, 0.5, -0.35, 0.55, -0.25, 0.65, 0.2],
+            Self::Nightcore => [-0.2, 0.75, -0.5, 0.8, -0.4, 0.9, 0.5],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SoundFx {
+    preset: EqPreset,
+    bass_boost: bool,
+    spatial: bool,
+    bypass: bool,
+    speed_pct: u32,
+    reverb_pct: u32,
+    lofi: bool,
+    orbit_8d: bool,
+}
+
+struct CombLine {
+    buf: Vec<f32>,
+    idx: usize,
+    damp: f32,
+}
+
+impl CombLine {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len.max(8)],
+            idx: 0,
+            damp: 0.0,
+        }
+    }
+
+    fn process(&mut self, input: f32, feedback: f32, damping: f32) -> f32 {
+        let out = self.buf[self.idx];
+        self.damp = out * (1.0 - damping) + self.damp * damping;
+        self.buf[self.idx] = input + self.damp * feedback;
+        self.idx = (self.idx + 1) % self.buf.len();
+        out
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+        self.damp = 0.0;
+    }
+}
+
+struct AllpassLine {
+    buf: Vec<f32>,
+    idx: usize,
+}
+
+impl AllpassLine {
+    fn new(len: usize) -> Self {
+        Self {
+            buf: vec![0.0; len.max(8)],
+            idx: 0,
+        }
+    }
+
+    fn process(&mut self, input: f32) -> f32 {
+        let delayed = self.buf[self.idx];
+        let out = -input + delayed;
+        self.buf[self.idx] = input + delayed * 0.5;
+        self.idx = (self.idx + 1) % self.buf.len();
+        out
+    }
+
+    fn clear(&mut self) {
+        self.buf.fill(0.0);
+        self.idx = 0;
+    }
+}
+
+struct StereoReverb {
+    rate: u32,
+    combs_l: [CombLine; 4],
+    combs_r: [CombLine; 4],
+    ap_l: AllpassLine,
+    ap_r: AllpassLine,
+}
+
+impl StereoReverb {
+    fn new(rate: u32) -> Self {
+        let ms = |d: f32| ((rate.max(8000) as f32 * d / 1000.0).round() as usize).max(8);
+        Self {
+            rate,
+            combs_l: [CombLine::new(ms(29.7)), CombLine::new(ms(37.1)), CombLine::new(ms(41.1)), CombLine::new(ms(43.7))],
+            combs_r: [CombLine::new(ms(31.4)), CombLine::new(ms(38.9)), CombLine::new(ms(42.8)), CombLine::new(ms(45.5))],
+            ap_l: AllpassLine::new(ms(5.0)),
+            ap_r: AllpassLine::new(ms(5.4)),
+        }
+    }
+
+    fn clear(&mut self) {
+        for c in &mut self.combs_l {
+            c.clear();
+        }
+        for c in &mut self.combs_r {
+            c.clear();
+        }
+        self.ap_l.clear();
+        self.ap_r.clear();
+    }
+
+    fn process(&mut self, samples: &mut [f32], ch: usize, wet: f32) {
+        let wet = wet.clamp(0.0, 0.85);
+        let dry = 1.0 - wet * 0.32;
+        for frame in samples.chunks_exact_mut(ch) {
+            let in_l = frame[0];
+            let in_r = if ch == 2 { frame[1] } else { frame[0] };
+            let mono = (in_l + in_r) * 0.16;
+            let mut sum_l = 0.0_f32;
+            let mut sum_r = 0.0_f32;
+            for i in 0..4 {
+                sum_l += self.combs_l[i].process(mono, 0.80, 0.32);
+                sum_r += self.combs_r[i].process(mono, 0.80, 0.32);
+            }
+            let rev_l = self.ap_l.process(sum_l * 0.25);
+            let rev_r = self.ap_r.process(sum_r * 0.25);
+            frame[0] = soft_limit(in_l * dry + rev_l * wet);
+            if ch == 2 {
+                frame[1] = soft_limit(in_r * dry + rev_r * wet);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Biquad {
     b0: f64,
@@ -256,6 +469,12 @@ struct AudioDsp {
     side_state: BiquadState,
     lim_env: f32,
     auto_gains: [f32; EQ_BANDS],
+    reverb: Option<StereoReverb>,
+    lofi_lp: [[f64; 2]; 2],
+    orbit_phase: f64,
+    resample_pos: f64,
+    prev_frame: [f32; 2],
+    out_buf: Vec<f32>,
 }
 
 impl Default for AudioDsp {
@@ -282,6 +501,12 @@ impl Default for AudioDsp {
             side_state: BiquadState::default(),
             lim_env: 0.0,
             auto_gains: EqPreset::Auto.profile().0,
+            reverb: None,
+            lofi_lp: [[0.0; 2]; 2],
+            orbit_phase: 0.0,
+            resample_pos: 0.0,
+            prev_frame: [0.0; 2],
+            out_buf: Vec::new(),
         }
     }
 }
@@ -463,6 +688,91 @@ impl AudioDsp {
             }
         }
     }
+
+    fn process_fx(&mut self, samples: &mut Vec<f32>, rate: u32, channels: u16, epoch: u64, fx: SoundFx) {
+        let ch = channels as usize;
+        if fx.bypass || ch == 0 || ch > 2 || samples.is_empty() {
+            return;
+        }
+        if self.epoch != epoch {
+            self.lofi_lp = [[0.0; 2]; 2];
+            self.prev_frame = [0.0; 2];
+            self.resample_pos = 0.0;
+            if let Some(rev) = &mut self.reverb {
+                rev.clear();
+            }
+        }
+        self.process(samples, rate, channels, epoch, fx.preset, fx.bass_boost, fx.spatial);
+        let sr = rate.max(8000) as f64;
+        if fx.lofi {
+            let alpha = 1.0 - (-std::f64::consts::TAU * 3100.0 / sr).exp();
+            for frame in samples.chunks_exact_mut(ch) {
+                for (c, s) in frame.iter_mut().enumerate() {
+                    self.lofi_lp[c][0] += alpha * (*s as f64 - self.lofi_lp[c][0]);
+                    self.lofi_lp[c][1] += alpha * (self.lofi_lp[c][0] - self.lofi_lp[c][1]);
+                    *s = self.lofi_lp[c][1] as f32;
+                }
+            }
+        }
+        if fx.reverb_pct > 0 {
+            let need_new = self.reverb.as_ref().is_none_or(|r| r.rate != rate);
+            if need_new {
+                self.reverb = Some(StereoReverb::new(rate));
+            }
+            if let Some(rev) = &mut self.reverb {
+                rev.process(samples, ch, fx.reverb_pct.min(100) as f32 / 100.0);
+            }
+        }
+        if fx.orbit_8d && ch == 2 {
+            let step = std::f64::consts::TAU * 0.11 / sr;
+            for frame in samples.chunks_exact_mut(2) {
+                let pan = self.orbit_phase.sin() as f32;
+                let gain_l = 0.72 - 0.28 * pan;
+                let gain_r = 0.72 + 0.28 * pan;
+                frame[0] *= gain_l;
+                frame[1] *= gain_r;
+                self.orbit_phase = (self.orbit_phase + step).rem_euclid(std::f64::consts::TAU);
+            }
+        }
+        let speed = if fx.speed_pct == 0 {
+            1.0
+        } else {
+            (fx.speed_pct.clamp(75, 125) as f64) / 100.0
+        };
+        if (speed - 1.0).abs() > 0.005 {
+            let frames = samples.len() / ch;
+            if frames == 0 {
+                return;
+            }
+            self.out_buf.clear();
+            let est = ((frames as f64 / speed) as usize + 2) * ch;
+            self.out_buf.reserve(est);
+            let mut pos = self.resample_pos;
+            while pos < frames as f64 {
+                let idx = pos.floor() as isize;
+                let frac = (pos - idx as f64) as f32;
+                for c in 0..ch {
+                    let s0 = if idx < 0 {
+                        self.prev_frame[c]
+                    } else {
+                        samples[idx as usize * ch + c]
+                    };
+                    let s1 = if idx + 1 >= frames as isize {
+                        samples[(frames - 1) * ch + c]
+                    } else {
+                        samples[(idx + 1) as usize * ch + c]
+                    };
+                    self.out_buf.push(s0 + (s1 - s0) * frac);
+                }
+                pos += speed;
+            }
+            self.resample_pos = pos - frames as f64;
+            for c in 0..ch {
+                self.prev_frame[c] = samples[(frames - 1) * ch + c];
+            }
+            std::mem::swap(samples, &mut self.out_buf);
+        }
+    }
 }
 
 fn soft_limit(x: f32) -> f32 {
@@ -510,6 +820,11 @@ struct Shared {
     eq_preset: AtomicU8,
     bass_boost: AtomicBool,
     spatial_audio: AtomicBool,
+    sound_bypass: AtomicBool,
+    speed_pct: AtomicU32,
+    reverb_pct: AtomicU32,
+    lofi_on: AtomicBool,
+    orbit_8d: AtomicBool,
     fading_out: AtomicBool,
     fade_ms: AtomicU32,
     revision: AtomicU64,
@@ -1700,12 +2015,28 @@ impl PcmSource {
             self.channels = chunk.channels;
             self.track_gain = chunk.gain;
             self.samples = chunk.samples;
-            let preset = EqPreset::from_u8(self.shared.eq_preset.load(Relaxed));
-            let bass_boost = self.shared.bass_boost.load(Relaxed);
-            let spatial = self.shared.spatial_audio.load(Relaxed);
-            self.dsp_active = preset != EqPreset::Flat || bass_boost || spatial;
-            self.dsp
-                .process(&mut self.samples, self.rate, self.channels, self.epoch, preset, bass_boost, spatial);
+            let fx = SoundFx {
+                preset: EqPreset::from_u8(self.shared.eq_preset.load(Relaxed)),
+                bass_boost: self.shared.bass_boost.load(Relaxed),
+                spatial: self.shared.spatial_audio.load(Relaxed),
+                bypass: self.shared.sound_bypass.load(Relaxed),
+                speed_pct: {
+                    let raw = self.shared.speed_pct.load(Relaxed);
+                    if raw == 0 { 100 } else { raw.clamp(75, 125) }
+                },
+                reverb_pct: self.shared.reverb_pct.load(Relaxed).min(100),
+                lofi: self.shared.lofi_on.load(Relaxed),
+                orbit_8d: self.shared.orbit_8d.load(Relaxed),
+            };
+            self.dsp_active = !fx.bypass
+                && (fx.preset != EqPreset::Flat
+                    || fx.bass_boost
+                    || fx.spatial
+                    || fx.reverb_pct > 0
+                    || fx.lofi
+                    || fx.orbit_8d
+                    || fx.speed_pct != 100);
+            self.dsp.process_fx(&mut self.samples, self.rate, self.channels, self.epoch, fx);
             return;
         }
         self.samples.clear();
@@ -1764,7 +2095,13 @@ impl Iterator for PcmSource {
         let tick = ((self.rate / 50).max(1) as usize) * ch;
         if !self.silent && self.at % tick == 0 {
             let frames_in = self.at / ch;
-            let elapsed_ms = frames_in as u64 * 1000 / self.rate.max(1) as u64;
+            let raw_speed = self.shared.speed_pct.load(Relaxed);
+            let speed_pct = if self.shared.sound_bypass.load(Relaxed) || raw_speed == 0 {
+                100
+            } else {
+                raw_speed.clamp(75, 125)
+            } as u64;
+            let elapsed_ms = frames_in as u64 * speed_pct * 10 / self.rate.max(1) as u64;
             self.shared.position_ms.store(self.chunk_start_ms + elapsed_ms, Relaxed);
         }
         if self.at >= self.samples.len() {
@@ -2532,6 +2869,39 @@ impl Player {
 
     pub fn set_spatial_audio(&self, enabled: bool) {
         self.shared.spatial_audio.store(enabled, Relaxed);
+    }
+
+    pub fn set_sound_bypass(&self, bypass: bool) {
+        self.shared.sound_bypass.store(bypass, Relaxed);
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        let pct = (speed.clamp(0.75, 1.25) * 100.0).round() as u32;
+        self.shared.speed_pct.store(pct, Relaxed);
+    }
+
+    pub fn set_reverb(&self, wet: f32) {
+        let pct = (wet.clamp(0.0, 1.0) * 100.0).round() as u32;
+        self.shared.reverb_pct.store(pct, Relaxed);
+    }
+
+    pub fn set_lofi(&self, enabled: bool) {
+        self.shared.lofi_on.store(enabled, Relaxed);
+    }
+
+    pub fn set_orbit_8d(&self, enabled: bool) {
+        self.shared.orbit_8d.store(enabled, Relaxed);
+    }
+
+    pub fn set_sound_style(&self, style: SoundStyle) {
+        let (preset, bass, spatial, speed, reverb, lofi, orbit) = style.profile();
+        self.set_eq_preset(preset);
+        self.set_bass_boost(bass);
+        self.set_spatial_audio(spatial);
+        self.set_speed(speed);
+        self.set_reverb(reverb);
+        self.set_lofi(lofi);
+        self.set_orbit_8d(orbit);
     }
 
     pub fn fade_out(&self, over: Duration) {
@@ -4099,5 +4469,78 @@ mod tests {
         };
         urls.streams.lock().unwrap().insert("a".to_owned(), (Instant::now(), stream));
         assert!(cached(&urls, "a"));
+    }
+
+    #[test]
+    fn sound_style_bypass_leaves_audio_unchanged() {
+        let mut dsp = AudioDsp::default();
+        let original = vec![0.25_f32, -0.35, 0.5, -0.1, 0.4, -0.2];
+        let mut samples = original.clone();
+        dsp.process_fx(
+            &mut samples,
+            48_000,
+            2,
+            1,
+            SoundFx {
+                preset: EqPreset::Bass,
+                bass_boost: true,
+                spatial: true,
+                bypass: true,
+                speed_pct: 86,
+                reverb_pct: 50,
+                lofi: true,
+                orbit_8d: true,
+            },
+        );
+        assert_eq!(samples, original);
+    }
+
+    #[test]
+    fn varispeed_and_reverb_8d_stay_finite_and_change_length() {
+        let base: Vec<f32> = (0..4800)
+            .flat_map(|i| {
+                let s = 0.3 * (std::f32::consts::TAU * 440.0 * i as f32 / 48_000.0).sin();
+                [s, s]
+            })
+            .collect();
+        let mut slowed = base.clone();
+        AudioDsp::default().process_fx(
+            &mut slowed,
+            48_000,
+            2,
+            1,
+            SoundFx {
+                preset: EqPreset::Warm,
+                bass_boost: false,
+                spatial: false,
+                bypass: false,
+                speed_pct: 86,
+                reverb_pct: 45,
+                lofi: true,
+                orbit_8d: true,
+            },
+        );
+        assert!(slowed.len() > base.len());
+        assert!(slowed.iter().all(|s| s.is_finite()));
+
+        let mut fast = base.clone();
+        AudioDsp::default().process_fx(
+            &mut fast,
+            48_000,
+            2,
+            2,
+            SoundFx {
+                preset: EqPreset::Vocal,
+                bass_boost: false,
+                spatial: true,
+                bypass: false,
+                speed_pct: 124,
+                reverb_pct: 0,
+                lofi: false,
+                orbit_8d: false,
+            },
+        );
+        assert!(fast.len() < base.len());
+        assert!(fast.iter().all(|s| s.is_finite()));
     }
 }

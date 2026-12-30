@@ -92,7 +92,7 @@ object UpdateChecker {
                     }
                 }
                 if (apkUrl.isBlank()) return@runCatching null
-                val notes = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(240)
+                val notes = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(1600)
                 ReleaseUpdate(
                     version = tag.removePrefix("v").removePrefix("V"),
                     apkName = apkName,

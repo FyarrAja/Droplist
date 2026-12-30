@@ -1,9 +1,10 @@
 use crate::app::{
-    Action, App, BACKDROP_DIM_MAX, BACKDROP_DIM_MIN, Backdrop, Covers, Load, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT, Repeat, Route,
-    SearchFilter, Words, usable_backdrop_dim, usable_opacity,
+    Action, App, BACKDROP_DIM_MAX, BACKDROP_DIM_MIN, Backdrop, Covers, Load, LyricStyle, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_DEFAULT,
+    Repeat, Route, SearchFilter, Words, usable_backdrop_dim, usable_opacity,
 };
 use crate::art::Art;
 use crate::discord::Headline;
+use crate::features::{self, AccentTheme, QUIZ_SECONDS, SettingsCategory};
 use crate::hotkeys::{self, Command};
 use crate::library::{
     Catalog, DropTarget, FOLDER_COLORS, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_WIDTH_DEFAULT, SidebarMode,
@@ -12,7 +13,7 @@ use crate::library::{
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
 use crate::playback::{Sleep, SleepChoice};
-use crate::player::EqPreset;
+use crate::player::{EqPreset, SoundStyle};
 use crate::scale;
 use crate::ytm::{Item, Layout, Section};
 use crate::{APP_NAME, VERSION};
@@ -218,6 +219,78 @@ fn glass_pane(painter: &egui::Painter, rect: Rect, radius: f32, fill: Color32, h
     painter.rect_filled(rect, radius, fill);
     painter.rect_filled(rect, radius, veil(0.03 + 0.03 * hover));
     painter.rect_stroke(rect, radius, Stroke::new(1.0, veil(0.16 + 0.10 * hover)), StrokeKind::Inside);
+}
+
+fn backdrop_tint(app: &App, ctx: &egui::Context) -> Color32 {
+    match &app.saved.backdrop {
+        Backdrop::Aurora => rgb(0x1E5660),
+        Backdrop::Ocean => rgb(0x184266),
+        Backdrop::Rose => rgb(0x582842),
+        Backdrop::Graphite => rgb(0x202024),
+        Backdrop::Image(path) => app
+            .custom_backdrop_tint
+            .filter(|_| {
+                app.custom_backdrop.as_ref().is_some_and(|(p, _, _)| p == path)
+                    || app.custom_backdrop_gif.as_ref().is_some_and(|(p, _)| p == path)
+            })
+            .unwrap_or_else(|| rgb(0x1E1E22)),
+        Backdrop::Artwork => liquid_backdrop_cover(app)
+            .and_then(|cover| app.art.get(ctx, cover, 1.0).map(|picture| picture.tint))
+            .unwrap_or_else(|| rgb(0x1E1E22)),
+    }
+}
+
+fn smoked_surface_rgb(tint: Color32) -> Color32 {
+    let mut hsv = Hsva::from(tint);
+    if hsv.s > 0.08 && hsv.v > 0.08 {
+        hsv.s = hsv.s.min(0.55);
+        hsv.v = hsv.v.max(0.36);
+    } else {
+        return rgb(0x161619);
+    }
+    let linear = egui::Rgba::from(Color32::from(hsv));
+    let lum = luminance_of(linear).max(0.001);
+    let scale = (0.032 / lum).min(1.0);
+    let dark = Color32::from(egui::Rgba::from_rgb(
+        (linear.r() * scale).min(1.0),
+        (linear.g() * scale).min(1.0),
+        (linear.b() * scale).min(1.0),
+    ));
+    rgb(0x121215).lerp_to_gamma(dark, 0.88)
+}
+
+fn surface_tint(app: &App, ctx: &egui::Context, opacity: f32) -> Color32 {
+    let target = smoked_surface_rgb(backdrop_tint(app, ctx));
+    let ch = |i: usize, v: u8| ctx.animate_value_with_time(Id::new(("surface-tint", i)), v as f32, 0.35) as u8;
+    let base = Color32::from_rgb(ch(0, target.r()), ch(1, target.g()), ch(2, target.b()));
+    glass(base.r(), base.g(), base.b(), (opacity.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+fn top_edge_highlight(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let inset = radius.max(12.0).min(rect.width() * 0.45);
+    painter.hline(
+        (rect.left() + inset)..=(rect.right() - inset),
+        rect.top() + 1.0,
+        Stroke::new(1.0_f32, veil(0.14)),
+    );
+}
+
+fn accent_color(app: &App, ctx: &egui::Context) -> Color32 {
+    match app.saved.accent_theme {
+        AccentTheme::Pearl => ACCENT,
+        AccentTheme::Cover => liquid_backdrop_cover(app)
+            .and_then(|cover| app.art.get(ctx, cover, 1.0).map(|pic| {
+                let mut hsv = Hsva::from(pic.tint);
+                if hsv.s < 0.12 {
+                    return ACCENT;
+                }
+                hsv.s = hsv.s.clamp(0.24, 0.56);
+                hsv.v = hsv.v.max(0.86);
+                Color32::from(hsv)
+            }))
+            .unwrap_or(ACCENT),
+        other => rgb(other.hex()),
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -667,7 +740,7 @@ fn backdrop_controls(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             card,
             10.0,
             glass(255, 255, 255, 16),
-            Stroke::new(1.0, veil(0.14)),
+            Stroke::new(1.0_f32, veil(0.14)),
             StrokeKind::Inside,
         );
         if let Some((tex, is_gif)) = active_backdrop_texture(app) {
@@ -1309,8 +1382,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     folder_dialog(app, ctx, &mut out);
     tag_dialog(app, ctx, &mut out);
     wallpaper_dialog(app, ctx, &mut out);
+    fullscreen_lyrics_overlay(app, ctx, &mut out);
+    sleep_clock_overlay(app, ctx, &mut out);
     notice(app, ctx, &mut out);
-    release_notes(app, ctx, &mut out);
     out
 }
 
@@ -1334,6 +1408,21 @@ pub struct OverlayView {
 
 impl OverlayView {
     fn of(app: &App) -> Self {
+        if app.quiz_hiding_track() {
+            return Self {
+                controls: app.saved.overlay_controls,
+                playing: app.playing(),
+                position_ms: 0,
+                duration_ms: 0,
+                track: app.saved.current.map(|index| OverlayEntry {
+                    index,
+                    title: "Mystery track".to_owned(),
+                    subtitle: "Answer the quiz to reveal".to_owned(),
+                    cover: String::new(),
+                }),
+                next_up: Vec::new(),
+            };
+        }
         let entry = |index: usize, item: &Item| OverlayEntry {
             index,
             title: item.title.clone(),
@@ -3281,7 +3370,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         hist_capsule,
         16.0,
         glass(255, 255, 255, 16),
-        Stroke::new(1.0, veil(0.14)),
+        Stroke::new(1.0_f32, veil(0.14)),
         StrokeKind::Inside,
     );
     left += 4.0;
@@ -3310,38 +3399,53 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         (icon::BOOKS, "Library", Route::Library),
         (icon::HEART, "Liked", Route::Liked),
         (icon::CLOCK_COUNTER_CLOCKWISE, "Recent", Route::Recent),
+        (icon::USERS_THREE, "Together", Route::Together),
+        (icon::GAME_CONTROLLER, "Quiz", Route::Quiz),
+        (icon::ARROW_CIRCLE_UP, "Updates", Route::Updates),
     ];
     let nav_bg = ui.painter().add(Shape::Noop);
     let nav_start = left;
     left += 4.0;
+    let active_accent = accent_color(app, ui.ctx());
     for (symbol, text, route) in nav_items {
         let active = *app.route() == route;
-        let galley = fit(
-            ui,
-            text,
-            if active { bold(13.0) } else { medium(13.0) },
-            if active { TEXT } else { MUTED },
-            80.0,
-            1,
-        );
-        let pill_w = galley.size().x + 42.0;
+        let icon_only = matches!(route, Route::Together | Route::Quiz | Route::Updates) && bar.width() < 1340.0;
+        let galley = (!icon_only).then(|| {
+            fit(
+                ui,
+                text,
+                if active { bold(13.0) } else { medium(13.0) },
+                if active { TEXT } else { MUTED },
+                80.0,
+                1,
+            )
+        });
+        let pill_w = galley.as_ref().map_or(32.0, |g| g.size().x + 42.0);
         let pill = Rect::from_min_size(pos2(left, mid - 15.0), vec2(pill_w, 30.0));
         let response = ui.interact(pill, Id::new(("hdr-nav", text)), Sense::click());
         let hover = hover_of(ui, &response);
         if active {
             ui.painter().rect_filled(pill, 15.0, glass(255, 255, 255, 40));
             ui.painter()
-                .rect_stroke(pill, 15.0, Stroke::new(1.0, veil(0.28)), StrokeKind::Inside);
+                .rect_stroke(pill, 15.0, Stroke::new(1.0_f32, veil(0.28)), StrokeKind::Inside);
         } else if hover > 0.01 {
             ui.painter().rect_filled(pill, 15.0, veil(0.08 * hover));
         }
         let icon_color = if active { ACCENT } else { MUTED.lerp_to_gamma(TEXT, hover) };
         let icon_font = if active { solid(14.0) } else { glyph(14.0) };
-        ui.painter()
-            .text(pos2(pill.left() + 17.0, mid), Align2::CENTER_CENTER, symbol, icon_font, icon_color);
-        let ink = if active { TEXT } else { MUTED.lerp_to_gamma(TEXT, hover) };
-        ui.painter()
-            .galley(pos2(pill.left() + 30.0, mid - galley.size().y * 0.5), galley, ink);
+        let icon_pos = if icon_only { pill.center() } else { pos2(pill.left() + 17.0, mid) };
+        ui.painter().text(icon_pos, Align2::CENTER_CENTER, symbol, icon_font, icon_color);
+        if let Some(galley) = galley {
+            let ink = if active { TEXT } else { MUTED.lerp_to_gamma(TEXT, hover) };
+            ui.painter()
+                .galley(pos2(pill.left() + 30.0, mid - galley.size().y * 0.5), galley, ink);
+        }
+        if route == Route::Updates && (app.update.is_some() || app.updates_unread) {
+            ui.painter().circle_filled(pos2(icon_pos.x + 8.0, mid - 7.0), 3.0, active_accent);
+        }
+        if route == Route::Together && app.listen.state.is_some() {
+            ui.painter().circle_filled(pos2(icon_pos.x + 8.0, mid - 7.0), 3.0, rgb(0x4EC286));
+        }
         describe(&response, text);
         if response.clicked() {
             out.push(Action::Go(route));
@@ -3355,7 +3459,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             nav_rect,
             19.0,
             glass(255, 255, 255, 14),
-            Stroke::new(1.0, veil(0.14)),
+            Stroke::new(1.0_f32, veil(0.14)),
             StrokeKind::Inside,
         ),
     );
@@ -3414,7 +3518,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 win_rect,
                 18.0,
                 glass(255, 255, 255, 16),
-                Stroke::new(1.0, veil(0.14)),
+                Stroke::new(1.0_f32, veil(0.14)),
                 StrokeKind::Inside,
             ),
         );
@@ -3531,7 +3635,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             util_rect,
             18.0,
             glass(255, 255, 255, 16),
-            Stroke::new(1.0, veil(0.14)),
+            Stroke::new(1.0_f32, veil(0.14)),
             StrokeKind::Inside,
         ),
     );
@@ -3612,7 +3716,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 .desired_width(input.width())
                 .font(sans(13.5))
                 .text_color(TEXT)
-                .hint_text(RichText::new("Search music or paste a YouTube link").color(FAINT));
+                .hint_text(RichText::new("Search music, lyrics, or paste a link").color(FAINT));
             ui.add(edit)
         })
         .inner;
@@ -3731,19 +3835,20 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
     if app.search_history_open && !rows.is_empty() {
         let has_history = rows.iter().any(|(_, is_hist)| *is_hist);
+        let popup_fill = surface_tint(app, ui.ctx(), 1.0);
         let popup = egui::Area::new(Id::new("search-history-popup"))
             .fixed_pos(pos2(field.left(), field.bottom() + 6.0))
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
-                Frame::NONE
-                    .fill(Color32::from_rgb(20, 20, 24))
-                    .stroke(Stroke::new(1.0, veil(0.16)))
+                let frame = Frame::NONE
+                    .fill(popup_fill)
+                    .stroke(Stroke::new(1.0, veil(0.18)))
                     .corner_radius(CornerRadius::same(16))
                     .shadow(Shadow {
                         offset: [0, 12],
                         blur: 32,
                         spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 155),
                     })
                     .inner_margin(Margin::symmetric(8, 8))
                     .show(ui, |ui| {
@@ -3766,7 +3871,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                                 Align2::RIGHT_CENTER,
                                 "Clear",
                                 medium(11.0),
-                                if clear_hover > 0.1 { TEXT } else { MUTED },
+                                MUTED.lerp_to_gamma(TEXT, clear_hover),
                             );
                             if clear_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 out.push(Action::ClearSearchHistory);
@@ -3781,7 +3886,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                             let row_hover = hover_of(ui, &row_resp);
                             let selected = app.search_cursor == Some(idx);
                             if selected || row_hover > 0.01 {
-                                let alpha = if selected { 0.14 } else { 0.08 * row_hover };
+                                let alpha = if selected { 0.14 } else { 0.09 * row_hover };
                                 ui.painter().rect_filled(row, 8.0, veil(alpha));
                             }
                             ui.painter().text(
@@ -3821,6 +3926,7 @@ fn header_bar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                             }
                         }
                     });
+                top_edge_highlight(ui.painter(), frame.response.rect, 16.0);
             });
         if ui.input(|i| i.pointer.primary_pressed())
             && ui
@@ -3878,6 +3984,18 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                     library_page(app, ui, out);
                     return;
                 }
+                if route == Route::Settings {
+                    settings(ui, app, out);
+                    return;
+                }
+                if route == Route::Together {
+                    together_view(ui, app, out);
+                    return;
+                }
+                if route == Route::Quiz {
+                    quiz_view(ui, app, out);
+                    return;
+                }
                 let mut cx = Cx {
                     art: &app.art,
                     covers: &app.saved.covers,
@@ -3911,7 +4029,10 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                             true,
                         );
                     }
-                    Route::Settings => settings(ui, app, cx.out),
+                    Route::Settings => {}
+                    Route::Together => {}
+                    Route::Quiz => {}
+                    Route::Updates => updates_view(ui, app, cx.out),
                     Route::Search(_) if dimmed.is_some() => {
                         let earlier = dimmed.as_ref().unwrap_or(&route);
                         let query = match earlier {
@@ -4172,55 +4293,218 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
 fn audio_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let is_auto = app.saved.eq_preset == EqPreset::Auto;
-    let curve_h = 164.0;
-    let rows = if is_auto { 3.0 } else { 5.0 };
-    let card = section(ui, "Audio", 2.0 * CARD_PAD + rows * SETTING_ROW + curve_h + 10.0, |ui| {
-        let size = vec2(ui.available_width(), SETTING_ROW);
+    let curve_h = 132.0;
+    let grid_h = 152.0;
+    let sliders_h = 3.0 * SETTING_ROW;
+    let switches_h = 4.0 * SETTING_ROW;
+    let total_h = 2.0 * CARD_PAD + 44.0 + grid_h + 12.0 + SETTING_ROW + 4.0 + curve_h + 8.0 + sliders_h + switches_h + 16.0;
+    let card = section(ui, "Sound styles", total_h, |ui| {
+        let width = ui.available_width();
+        let size = vec2(width, SETTING_ROW);
+
+        let (top_row, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        label(
+            ui,
+            pos2(top_row.left() + 14.0, top_row.center().y),
+            Align2::LEFT_CENTER,
+            if app.sound_bypass {
+                "Comparing original audio (all effects bypassed)"
+            } else {
+                app.saved.sound_style.hint()
+            },
+            medium(12.5),
+            if app.sound_bypass { ACCENT } else { MUTED },
+            width - 190.0,
+        );
+        let ab_w = 144.0;
+        let ab_rect = Rect::from_min_size(pos2(top_row.right() - ab_w - 10.0, top_row.center().y - 15.0), vec2(ab_w, 30.0));
+        let ab_resp = ui.interact(ab_rect, Id::new("sound-ab-bypass"), Sense::click());
+        let ab_hover = hover_of(ui, &ab_resp);
+        ui.painter().rect(
+            ab_rect,
+            15.0,
+            if app.sound_bypass {
+                ACCENT
+            } else {
+                veil(0.06 + 0.06 * ab_hover)
+            },
+            Stroke::new(1.0_f32, if app.sound_bypass { ACCENT } else { veil(0.16) }),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            ab_rect.center(),
+            Align2::CENTER_CENTER,
+            if app.sound_bypass { "Original active" } else { "Compare original" },
+            medium(11.5),
+            if app.sound_bypass { ON_ACCENT } else { TEXT },
+        );
+        if ab_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            out.push(Action::ToggleSoundBypass);
+        }
+
+        ui.add_space(6.0);
+        let cols = 5usize;
+        let gap = 8.0_f32;
+        let card_w = ((width - 24.0 - gap * (cols - 1) as f32) / cols as f32).max(96.0);
+        let card_h = 70.0_f32;
+        for row_idx in 0..2 {
+            let (row_rect, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
+            for col in 0..cols {
+                let style = SoundStyle::ALL[row_idx * cols + col];
+                let x = row_rect.left() + 12.0 + col as f32 * (card_w + gap);
+                let tile = Rect::from_min_size(pos2(x, row_rect.top()), vec2(card_w, card_h));
+                let resp = ui.interact(tile, Id::new(("sound-style", style.label())), Sense::click());
+                let hov = hover_of(ui, &resp);
+                let active = app.saved.sound_style == style && !app.sound_bypass;
+                ui.painter().rect(
+                    tile,
+                    12.0,
+                    if active {
+                        veil(0.14)
+                    } else {
+                        glass(255, 255, 255, (10.0 + 12.0 * hov) as u8)
+                    },
+                    Stroke::new(1.0_f32, if active { ACCENT } else { veil(0.10 + 0.08 * hov) }),
+                    StrokeKind::Inside,
+                );
+                let pts = style.curve_points();
+                let plot = Rect::from_min_max(pos2(tile.left() + 12.0, tile.top() + 12.0), pos2(tile.right() - 12.0, tile.top() + 34.0));
+                let line_pts: Vec<Pos2> = pts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| {
+                        let px = plot.left() + (i as f32 / (pts.len() - 1) as f32) * plot.width();
+                        let py = plot.center().y - v * (plot.height() * 0.44);
+                        pos2(px, py)
+                    })
+                    .collect();
+                ui.painter().hline(plot.x_range(), plot.center().y, Stroke::new(1.0_f32, veil(0.10)));
+                ui.painter().add(Shape::line(
+                    line_pts,
+                    Stroke::new(1.8_f32, if active { ACCENT } else { MUTED.lerp_to_gamma(TEXT, hov) }),
+                ));
+                label(
+                    ui,
+                    pos2(tile.left() + 10.0, tile.bottom() - 22.0),
+                    Align2::LEFT_CENTER,
+                    style.label(),
+                    medium(11.5),
+                    if active { TEXT } else { MUTED },
+                    tile.width() - 18.0,
+                );
+                label(
+                    ui,
+                    pos2(tile.left() + 10.0, tile.bottom() - 9.0),
+                    Align2::LEFT_CENTER,
+                    style.hint(),
+                    sans(9.5),
+                    FAINT,
+                    tile.width() - 18.0,
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    out.push(Action::SetSoundStyle(style));
+                }
+            }
+            if row_idx == 0 {
+                ui.add_space(gap);
+            }
+        }
+
+        ui.add_space(10.0);
         eq_preset_row(ui, size, app.saved.eq_preset, out);
         ui.add_space(4.0);
         eq_curve_row(
             ui,
-            vec2(ui.available_width(), curve_h),
+            vec2(width, curve_h),
             app.saved.eq_preset,
             !is_auto && app.saved.bass_boost,
         );
         ui.add_space(6.0);
-        if is_auto {
-            let (note, _) = ui.allocate_exact_size(size, Sense::hover());
-            ui.painter().text(
-                pos2(note.left() + 22.0, note.center().y),
-                Align2::CENTER_CENTER,
-                icon::CHECK_CIRCLE,
-                solid(15.0),
-                ACCENT,
-            );
-            label(
-                ui,
-                pos2(note.left() + 46.0, note.center().y),
-                Align2::LEFT_CENTER,
-                "Auto active: 7-band EQ (-12 dB/oct), mono sub <120 Hz, stereo air & smooth limiter.",
-                sans(12.5),
-                MUTED,
-                note.width() - 60.0,
-            );
-        } else {
-            if switch_row(ui, size, icon::WAVEFORM, "Deep bass boost", app.saved.bass_boost) {
-                out.push(Action::BassBoost(!app.saved.bass_boost));
-            }
-            if switch_row(ui, size, icon::WAVEFORM, "Stereo air (mono sub <120 Hz)", app.saved.spatial_audio) {
-                out.push(Action::SpatialAudio(!app.saved.spatial_audio));
-            }
-            if switch_row(ui, size, icon::SPEAKER_HIGH, "Even volume", app.saved.normalize_volume) {
-                out.push(Action::EvenVolume(!app.saved.normalize_volume));
-            }
+        if let Some(speed) = sound_slider_row(
+            ui,
+            size,
+            icon::CLOCK_COUNTER_CLOCKWISE,
+            "Speed & pitch",
+            &format!("{:.2}x", app.saved.sound_speed),
+            app.saved.sound_speed,
+            0.75,
+            1.25,
+        ) {
+            out.push(Action::SetSoundSpeed(speed));
+        }
+        if let Some(reverb) = sound_slider_row(
+            ui,
+            size,
+            icon::DROP,
+            "Reverb hall",
+            &format!("{:.0}%", app.saved.sound_reverb * 100.0),
+            app.saved.sound_reverb,
+            0.0,
+            1.0,
+        ) {
+            out.push(Action::SetSoundReverb(reverb));
+        }
+        if let Some(xfade) = sound_slider_row(
+            ui,
+            size,
+            icon::WAVEFORM,
+            "Crossfade length",
+            &format!("{}s", app.saved.crossfade_secs),
+            app.saved.crossfade_secs as f32,
+            0.0,
+            12.0,
+        ) {
+            out.push(Action::SetCrossfadeSecs(xfade.round() as u8));
+        }
+        if switch_row(ui, size, icon::WAVEFORM, "Lo-fi tape filter", app.saved.sound_lofi) {
+            out.push(Action::SetSoundLoFi(!app.saved.sound_lofi));
+        }
+        if switch_row(ui, size, icon::WAVEFORM, "8D stereo orbit", app.saved.sound_8d) {
+            out.push(Action::SetSound8D(!app.saved.sound_8d));
+        }
+        if switch_row(ui, size, icon::SPEAKER_HIGH, "Even volume", app.saved.normalize_volume) {
+            out.push(Action::EvenVolume(!app.saved.normalize_volume));
         }
         if switch_row(ui, size, icon::SHIELD_CHECK, "Block AI-generated songs", app.saved.block_ai_music) {
             out.push(Action::BlockAiMusic(!app.saved.block_ai_music));
         }
     });
-    let text = "Non-DRC 256kbps Opus when available, smooth envelope limiter, and AI song filter across Home, Search, and Radio.";
+    let text = "Real-time 7-band EQ, varispeed pitch/tempo, Schroeder stereo reverb, 8D panning, and instant original comparison.";
     let at = pos2(card.left() + 4.0, card.bottom() + SECTION_GAP / 2.0);
     label(ui, at, Align2::LEFT_CENTER, text, sans(12.0), FAINT, card.width());
+}
+
+fn sound_slider_row(
+    ui: &mut Ui,
+    size: Vec2,
+    symbol: &str,
+    text: &str,
+    readout: &str,
+    value: f32,
+    min: f32,
+    max: f32,
+) -> Option<f32> {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let middle = rect.center().y;
+    ui.painter().text(pos2(rect.left() + 22.0, middle), Align2::CENTER_CENTER, symbol, glyph(16.0), MUTED);
+    label(ui, pos2(rect.left() + 46.0, middle), Align2::LEFT_CENTER, text, medium(13.5), TEXT, rect.width() - 280.0);
+    label(ui, pos2(rect.right() - 18.0, middle), Align2::RIGHT_CENTER, readout, medium(12.0), ACCENT, 58.0);
+    let track = Rect::from_min_max(pos2(rect.right() - 242.0, middle - 10.0), pos2(rect.right() - 82.0, middle + 10.0));
+    let id = Id::new(("sound-slider", text));
+    let resp = ui.interact(track, id, Sense::click_and_drag());
+    point_at(&resp);
+    let norm = ((value - min) / (max - min).max(0.001)).clamp(0.0, 1.0);
+    let line = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
+    ui.painter().rect_filled(line, 2.0, veil(0.16));
+    ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * norm, 4.0)), 2.0, ACCENT);
+    ui.painter().circle_filled(pos2(line.left() + line.width() * norm, middle), 6.0, TEXT);
+    if (resp.dragged() || resp.clicked())
+        && let Some(ptr) = resp.interact_pointer_pos()
+    {
+        let frac = ((ptr.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        return Some(min + frac * (max - min));
+    }
+    None
 }
 
 fn eq_curve_row(ui: &mut Ui, size: Vec2, preset: EqPreset, bass_boost: bool) {
@@ -5692,9 +5976,10 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
 }
 
 fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let modal_fill = surface_tint(app, ctx, 1.0);
     let Some(editor) = &mut app.folder_editor else { return };
     let frame = Frame::new()
-        .fill(GLASS_MODAL)
+        .fill(modal_fill)
         .stroke(Stroke::new(1.0, GLASS_RIM))
         .corner_radius(18)
         .inner_margin(Margin::same(28));
@@ -5782,6 +6067,7 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
 }
 
 fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let modal_fill = surface_tint(app, ctx, 1.0);
     let Some(editor) = &mut app.tag_editor else { return };
     let browse_id = editor.item.browse_id.clone();
     let title = editor.item.title.clone();
@@ -5795,7 +6081,7 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
         .collect();
 
     let frame = Frame::new()
-        .fill(GLASS_MODAL)
+        .fill(modal_fill)
         .stroke(Stroke::new(1.0, GLASS_RIM))
         .corner_radius(18)
         .inner_margin(Margin::same(28));
@@ -6206,15 +6492,16 @@ fn backdrop_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     label(ui, at, Align2::LEFT_CENTER, &text, sans(12.0), FAINT, card.width());
 }
 
-fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+fn settings(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
     let full = ui.available_width();
     let width = full.min(SETTINGS_WIDTH);
+    let pad_x = ((full - width) * 0.5).max(0.0);
+    let accent = accent_color(app, ui.ctx());
     ui.add_space(6.0);
-    let (title, _) = ui.allocate_exact_size(vec2(full, 94.0), Sense::hover());
-    let x = title.left() + (full - width) / 2.0;
+    let (title, _) = ui.allocate_exact_size(vec2(full, 88.0), Sense::hover());
     label(
         ui,
-        pos2(x, title.top() + 8.0),
+        pos2(title.left() + pad_x, title.top() + 8.0),
         Align2::LEFT_TOP,
         "Settings",
         display(46.0),
@@ -6223,20 +6510,195 @@ fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     );
     label(
         ui,
-        pos2(x + 2.0, title.bottom() - 10.0),
+        pos2(title.left() + pad_x + 2.0, title.bottom() - 8.0),
         Align2::LEFT_BOTTOM,
-        "Personalize look, adaptive audio, and desktop behavior.",
+        "Search or pick a category to customize appearance, audio, and backups.",
         sans(13.5),
         MUTED,
         width,
     );
-    backdrop_section(ui, app, out);
-    audio_section(ui, app, out);
-    discord_section(ui, app, out);
-    hotkey_section(ui, app, out);
-    window_section(ui, app, out);
-    overlay_section(ui, app, out);
-    updates_section(ui, app, out);
+
+    ui.horizontal(|ui| {
+        if pad_x > 0.0 {
+            ui.add_space(pad_x);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            let bg = ui.painter().add(Shape::Noop);
+            let search_resp = ui.scope(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.settings_query)
+                        .id(Id::new("settings-search"))
+                        .frame(false)
+                        .margin(Margin::symmetric(14, 10))
+                        .desired_width(width - 28.0)
+                        .font(sans(13.5))
+                        .text_color(TEXT)
+                        .hint_text(RichText::new("Search settings (eq, speed, backup, wallpaper...)").color(FAINT)),
+                )
+            });
+            ui.painter().set(
+                bg,
+                RectShape::new(
+                    search_resp.response.rect,
+                    14.0,
+                    glass(255, 255, 255, 18),
+                    Stroke::new(1.0_f32, veil(0.16)),
+                    StrokeKind::Inside,
+                ),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                for cat in SettingsCategory::ALL {
+                    let active = app.settings_category == cat;
+                    let g = ui.painter().layout_no_wrap(cat.label().to_owned(), medium(12.0), TEXT);
+                    let w = g.size().x + 24.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+                    let hov = hover_of(ui, &resp);
+                    ui.painter().rect(
+                        r,
+                        15.0,
+                        if active { accent } else { veil(0.06 + 0.06 * hov) },
+                        Stroke::new(1.0_f32, if active { accent } else { veil(0.12) }),
+                        StrokeKind::Inside,
+                    );
+                    centered_galley(ui, r, g, if active { ON_ACCENT } else { TEXT });
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        out.push(Action::SetSettingsCategory(cat));
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+            ui.add_space(12.0);
+            accent_swatch_row(ui, width, app.saved.accent_theme, out);
+        });
+    });
+
+    ui.add_space(8.0);
+    let cur_cat = app.settings_category;
+    let q = app.settings_query.trim().to_ascii_lowercase();
+    let show = |cat: SettingsCategory, keywords: &str| {
+        let cat_ok = cur_cat == SettingsCategory::All || cur_cat == cat;
+        let q_ok = q.is_empty() || keywords.contains(&q);
+        cat_ok && q_ok
+    };
+    if show(SettingsCategory::Appearance, "theme wallpaper backdrop blur dim gif accent color glass appearance") {
+        backdrop_section(ui, app, out);
+    }
+    if show(SettingsCategory::Sound, "sound audio eq bass spatial reverb speed pitch lofi 8d crossfade slowed nightcore ai") {
+        audio_section(ui, app, out);
+    }
+    if show(SettingsCategory::Playback, "discord presence status activity playback") {
+        discord_section(ui, app, out);
+    }
+    if show(SettingsCategory::Desktop, "hotkey shortcut keyboard keybind") {
+        hotkey_section(ui, app, out);
+    }
+    if show(SettingsCategory::Desktop, "window tray close scale zoom size desktop") {
+        window_section(ui, app, out);
+    }
+    if show(SettingsCategory::Desktop, "overlay mini player floating opacity") {
+        overlay_section(ui, app, out);
+    }
+    if show(SettingsCategory::Backup, "backup export import restore json m3u playlist library") {
+        backup_section(ui, app, out);
+    }
+    if show(SettingsCategory::Playback, "update beta release version") {
+        updates_section(ui, app, out);
+    }
+}
+
+fn accent_swatch_row(ui: &mut Ui, width: f32, active: AccentTheme, out: &mut Vec<Action>) {
+    let (row, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+    label(ui, pos2(row.left() + 4.0, row.center().y), Align2::LEFT_CENTER, "Accent color", medium(12.5), MUTED, 110.0);
+    let mut x = row.left() + 108.0;
+    for theme in AccentTheme::ALL {
+        let swatch = Rect::from_center_size(pos2(x + 14.0, row.center().y), Vec2::splat(24.0));
+        let resp = ui.interact(swatch, Id::new(("accent-swatch", theme.label())), Sense::click());
+        let is_on = active == theme;
+        ui.painter().circle_filled(swatch.center(), if is_on { 10.5 } else { 8.5 }, rgb(theme.hex()));
+        if is_on {
+            ui.painter().circle_stroke(swatch.center(), 13.0, Stroke::new(1.5_f32, TEXT));
+        }
+        if resp.on_hover_text(theme.label()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            out.push(Action::SetAccentTheme(theme));
+        }
+        x += 34.0;
+    }
+}
+
+fn backup_section(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
+    let full = ui.available_width();
+    let width = full.min(SETTINGS_WIDTH);
+    let pad_x = ((full - width) * 0.5).max(0.0);
+    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    ui.horizontal(|ui| {
+        if pad_x > 0.0 {
+            ui.add_space(pad_x);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            let inner_w = width - 48.0;
+            let frame = Frame::new()
+                .fill(card_fill)
+                .stroke(Stroke::new(1.0_f32, veil(0.18)))
+                .corner_radius(CornerRadius::same(18))
+                .inner_margin(Margin::same(24))
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.painter().text(ui.cursor().min, Align2::LEFT_TOP, "Backup & Playlist Import", bold(17.0), TEXT);
+                    ui.add_space(28.0);
+                    let bg1 = ui.painter().add(Shape::Noop);
+                    let bp = ui.add(
+                        egui::TextEdit::singleline(&mut app.backup_path)
+                            .id(Id::new("backup-path"))
+                            .frame(false)
+                            .margin(Margin::symmetric(12, 8))
+                            .desired_width(inner_w - 24.0)
+                            .font(sans(12.5))
+                            .text_color(TEXT),
+                    );
+                    ui.painter().set(bg1, RectShape::new(bp.rect, 10.0, veil(0.06), Stroke::new(1.0_f32, veil(0.12)), StrokeKind::Inside));
+                    ui.add_space(8.0);
+                    let (brow, _) = ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::hover());
+                    if pill(ui, brow.min, Id::new("btn-export-bk"), icon::FLOPPY_DISK, "Export backup", true).clicked() {
+                        out.push(Action::ExportBackup);
+                    }
+                    if pill(ui, pos2(brow.min.x + 170.0, brow.min.y), Id::new("btn-import-bk"), icon::UPLOAD_SIMPLE, "Restore backup", false).clicked() {
+                        out.push(Action::ImportBackup);
+                    }
+                    ui.add_space(6.0);
+                    paragraph(ui, &app.backup_status, sans(12.0), FAINT, 2);
+
+                    ui.add_space(14.0);
+                    let (div, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
+                    ui.painter().rect_filled(div, 0.0, veil(0.10));
+                    ui.add_space(14.0);
+
+                    let bg2 = ui.painter().add(Shape::Noop);
+                    let ip = ui.add(
+                        egui::TextEdit::singleline(&mut app.import_path)
+                            .id(Id::new("import-m3u-path"))
+                            .frame(false)
+                            .margin(Margin::symmetric(12, 8))
+                            .desired_width(inner_w - 24.0)
+                            .font(sans(12.5))
+                            .text_color(TEXT)
+                            .hint_text(RichText::new("C:\\path\\to\\playlist.m3u8").color(FAINT)),
+                    );
+                    ui.painter().set(bg2, RectShape::new(ip.rect, 10.0, veil(0.06), Stroke::new(1.0_f32, veil(0.12)), StrokeKind::Inside));
+                    ui.add_space(8.0);
+                    let (irow, _) = ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::hover());
+                    if pill(ui, irow.min, Id::new("btn-import-m3u"), icon::DOWNLOAD_SIMPLE, "Import .m3u playlist", false).clicked() {
+                        out.push(Action::ImportM3u);
+                    }
+                    ui.add_space(6.0);
+                    paragraph(ui, &app.import_status, sans(12.0), FAINT, 2);
+                });
+            top_edge_highlight(ui.painter(), frame.response.rect, 18.0);
+        });
+    });
+    ui.add_space(18.0);
 }
 
 fn nav_item(ui: &mut Ui, symbol: &str, text: &str, active: bool, trailing: &str) -> Response {
@@ -6789,26 +7251,8 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, catalog: &Catalog, out:
         out.push(Action::Go(Route::Settings));
     }
 
-    let lift = if app.update.is_some() { 42.0 } else { 0.0 };
-    if let Some(version) = &app.update {
-        let slot = Rect::from_center_size(pos2(area.center().x, foot.top() - 21.0), Vec2::splat(34.0));
-        if icon_button(
-            ui,
-            slot,
-            Id::new("rail-update"),
-            icon::ARROW_CIRCLE_UP,
-            solid(20.0),
-            ACCENT,
-            &format!("Update to {version}"),
-        )
-        .clicked()
-        {
-            out.push(Action::GetUpdate);
-        }
-    }
-
     let slots = app.saved.sidebar.visible_slots(catalog, "", None);
-    let height = (foot.top() - lift - ui.cursor().top()).max(0.0);
+    let height = (foot.top() - ui.cursor().top()).max(0.0);
     egui::ScrollArea::vertical()
         .id_salt("sidebar-rail")
         .max_height(height)
@@ -7595,7 +8039,7 @@ fn wallpaper_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
     let mut trigger: Option<(String, &'static str, &'static str, u32)> = None;
     let mut closed = false;
     let frame = Frame::new()
-        .fill(GLASS_MODAL)
+        .fill(surface_tint(app, ctx, 1.0))
         .stroke(Stroke::new(1.0, GLASS_RIM))
         .corner_radius(22)
         .inner_margin(Margin::same(24));
@@ -7876,6 +8320,7 @@ fn wallpaper_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
 }
 
 fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let modal_fill = surface_tint(app, ctx, 1.0);
     let Some(sign_in) = &mut app.sign_in else { return };
     let browser_label = sign_in
         .browsers
@@ -7886,8 +8331,8 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
     let manual_id = Id::new("sign-in-manual-open");
     let mut show_manual = ctx.data(|data| data.get_temp::<bool>(manual_id).unwrap_or(false));
     let frame = Frame::new()
-        .fill(Color32::from_rgb(17, 18, 23))
-        .stroke(Stroke::new(1.0_f32, veil(0.16)))
+        .fill(modal_fill)
+        .stroke(Stroke::new(1.0, veil(0.18)))
         .corner_radius(20)
         .shadow(Shadow {
             offset: [0, 16],
@@ -8048,7 +8493,7 @@ fn browser_picker(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         return;
     };
     let frame = Frame::new()
-        .fill(GLASS_MODAL)
+        .fill(surface_tint(app, ctx, 1.0))
         .stroke(Stroke::new(1.0, GLASS_RIM))
         .corner_radius(18)
         .inner_margin(Margin::same(26));
@@ -8318,7 +8763,34 @@ fn lyric_heights_key(track: Option<&str>, width: i32, romanized: bool, translate
     Id::new(("lyrics-heights", track, width, romanized, translated_into, lines))
 }
 
-fn song_vibe_palette(item: Option<&Item>) -> [Color32; 4] {
+fn hsv_editorial(hue: f32, sat: f32, value: f32) -> Color32 {
+    let h = (hue.rem_euclid(360.0)) / 360.0;
+    let s = if (78.0..=168.0).contains(&(h * 360.0)) {
+        sat.min(0.18)
+    } else {
+        sat.clamp(0.10, 0.34)
+    };
+    Color32::from(Hsva::new(h, s, value.clamp(0.88, 1.0), 1.0))
+}
+
+fn art_vibe_palette(tint: Color32) -> Option<[Color32; 4]> {
+    let hsv = Hsva::from(tint);
+    if hsv.s < 0.08 || hsv.v < 0.14 {
+        return None;
+    }
+    let hue = hsv.h * 360.0;
+    Some([
+        hsv_editorial(hue, 0.30, 1.0),
+        hsv_editorial(hue + 28.0, 0.24, 0.98),
+        hsv_editorial(hue - 24.0, 0.14, 0.99),
+        hsv_editorial(hue + 180.0, 0.16, 0.98),
+    ])
+}
+
+fn song_vibe_palette(item: Option<&Item>, cover_tint: Option<Color32>) -> [Color32; 4] {
+    if let Some(palette) = cover_tint.and_then(art_vibe_palette) {
+        return palette;
+    }
     let text = item
         .map(|it| format!("{} {}", it.title, it.subtitle).to_ascii_lowercase())
         .unwrap_or_default();
@@ -8383,9 +8855,19 @@ fn paint_feathered_galley(
 }
 
 fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
+    if app.quiz_hiding_track() {
+        message(
+            ui,
+            icon::LOCK_KEY,
+            "Hidden during quiz",
+            "Answer the current round to reveal lyrics.",
+        );
+        return;
+    }
     let current_item = app.now_playing();
     let current_id = current_item.map(|item| item.video_id.as_str());
-    let palette = song_vibe_palette(current_item);
+    let cover_tint = current_item.and_then(|item| app.art.get(ui.ctx(), app.saved.covers.of(item), 1.0).map(|picture| picture.tint));
+    let palette = song_vibe_palette(current_item, cover_tint);
     let matched = app.lyrics.as_ref().filter(|(id, _)| Some(id.as_str()) == current_id);
     let lyrics = match matched.map(|(_, words)| words) {
         Some(Words::Ready(lyrics)) => lyrics,
@@ -8547,14 +9029,15 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         };
         let shift_x = 4.0 * lit + 3.0 * hover * (1.0 - lit);
         let pill_rect = rect.shrink2(vec2(2.0, 2.0));
+        let active_tone = if index % 4 == 2 { tail_tone } else { lead_tone };
         if hover > 0.01 && !current {
             ui.painter().rect_filled(pill_rect, 10.0, veil(0.04 * hover * edge_fade));
         } else if lit > 0.01 && lyrics.synced {
-            ui.painter().rect_filled(pill_rect, 12.0, veil(0.03 * lit * edge_fade));
+            ui.painter()
+                .rect_filled(pill_rect, 12.0, active_tone.gamma_multiply(0.075 * lit * edge_fade));
         }
         let text_origin = rect.min + vec2(shift_x + 8.0, if current && lyrics.synced { 10.0 } else { 7.0 });
         let base_alpha = (depth + (1.0 - depth) * lit.max(0.45 * hover)) * edge_fade;
-        let active_tone = if index % 4 == 2 { tail_tone } else { lead_tone };
         if current && lyrics.synced {
             let next_start = lyrics.lines.get(index + 1).map_or(start.saturating_add(4500), |(t, _)| *t);
             let span = next_start.saturating_sub(*start).max(500) as f32;
@@ -8614,7 +9097,11 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             }
             .as_shape(pill, 18.0),
         );
-        painter.rect_filled(pill, 18.0, Color32::from_rgb(20, 21, 26).lerp_to_gamma(Color32::WHITE, 0.08 * hover));
+        painter.rect_filled(
+            pill,
+            18.0,
+            surface_tint(app, ui.ctx(), 1.0).lerp_to_gamma(Color32::WHITE, 0.08 * hover),
+        );
         painter.rect_stroke(pill, 18.0, Stroke::new(1.0, veil(0.18)), StrokeKind::Inside);
         painter.text(
             pill.center() + vec2(8.0, 0.0),
@@ -8749,6 +9236,7 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>) -> b
         }
         let hover = hover_of(ui, response);
         let is_current = current == Some(index);
+        let hidden = app.quiz_hiding_track();
         let mut row = ui.new_child(UiBuilder::new().id_salt(index).max_rect(slot));
         if index < upcoming && !is_current {
             row.set_opacity(0.55);
@@ -8758,6 +9246,16 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>) -> b
                 .rect_filled(slot.expand2(vec2(8.0, 0.0)), ROW_RADIUS, ACCENT.gamma_multiply(0.14 + 0.08 * hover));
         }
         let ink = if is_current { playing_ink() } else { TEXT };
+        if hidden {
+            let frame = queue_cover(slot);
+            ui.painter().rect(frame, 5.0, veil(0.08), Stroke::new(1.0_f32, veil(0.12)), StrokeKind::Inside);
+            ui.painter().text(frame.center(), Align2::CENTER_CENTER, icon::QUESTION, glyph(16.0), MUTED);
+            let (left, width) = (frame.right() + 12.0, slot.right() - frame.right() - 24.0);
+            label(ui, pos2(left, slot.center().y - 9.0), Align2::LEFT_CENTER, "Hidden during quiz", medium(13.5), MUTED, width);
+            label(ui, pos2(left, slot.center().y + 9.0), Align2::LEFT_CENTER, "Answer to reveal track", sans(12.5), FAINT, width);
+            describe(response, "Hidden during quiz");
+            continue;
+        }
         let (below, width) = queue_row(&row, &app.art, app.saved.covers.of(item), &item.title, slot, hover, ink);
         if is_current {
             ui.painter().rect_filled(queue_cover(slot), 5.0, shade(0.6));
@@ -8819,6 +9317,9 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>) -> b
 }
 
 fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>) -> Color32 {
+    if app.quiz_hiding_track() {
+        return PANEL;
+    }
     let area = ui.max_rect();
     let Some(item) = app.now_playing() else { return PANEL };
     let shown = entrance(ui, Id::new("now-playing"));
@@ -9049,9 +9550,10 @@ fn stage_song_list(app: &App, ui: &mut Ui, songs: &[Item], out: &mut Vec<Action>
 fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     let bar = ui.max_rect();
     let mid = bar.center().y;
-    let duration = app.player.duration_ms();
-    let position_raw = app.player.position_ms().min(duration);
     let item = app.now_playing();
+    let hidden = app.quiz_hiding_track();
+    let duration = if hidden { 0 } else { app.player.duration_ms() };
+    let position_raw = if hidden { 0 } else { app.player.position_ms().min(duration) };
     let unclipped = ui.painter().with_clip_rect(ui.ctx().content_rect());
     glass_pane(&unclipped, bar, DOCK_RADIUS, GLASS_BAR, 0.0);
 
@@ -9065,6 +9567,16 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     let left_limit = center_x - cluster_w * 0.5 - 20.0;
 
     match item {
+        Some(_) if hidden => {
+            let art = Rect::from_min_size(pos2(left_pad, mid - DOCK_ART * 0.5), Vec2::splat(DOCK_ART));
+            let accent = accent_color(app, ui.ctx());
+            ui.painter().rect(art, 12.0, accent.gamma_multiply(0.14), Stroke::new(1.0_f32, accent.gamma_multiply(0.42)), StrokeKind::Inside);
+            ui.painter().text(art.center(), Align2::CENTER_CENTER, icon::LOCK_KEY, glyph(20.0), accent);
+            let text_left = art.right() + 12.0;
+            let text_max = (left_limit - text_left).max(60.0);
+            label(ui, pos2(text_left, mid - 10.0), Align2::LEFT_CENTER, "Mystery track", bold(14.0), TEXT, text_max);
+            label(ui, pos2(text_left, mid + 10.0), Align2::LEFT_CENTER, "Answer the quiz to reveal", sans(12.0), MUTED, text_max);
+        }
         Some(item) => {
             let (ease, _) = track_transition(ui.ctx(), &item.video_id, app.saved.covers.of(item), 0.38);
             let art_base = Rect::from_min_size(pos2(left_pad, mid - DOCK_ART * 0.5), Vec2::splat(DOCK_ART));
@@ -9170,7 +9682,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         deck_rect,
         21.0,
         glass(255, 255, 255, 16),
-        Stroke::new(1.0, veil(0.14)),
+        Stroke::new(1.0_f32, veil(0.14)),
         StrokeKind::Inside,
     );
     let active = item.is_some();
@@ -9315,7 +9827,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     let span =
         |from: f32, to: f32| Rect::from_min_max(pos2(across(from), scrub_y - height * 0.5), pos2(across(to), scrub_y + height * 0.5));
     ui.painter().rect_filled(span(0.0, 1.0), height * 0.5, veil(0.18));
-    if item.is_some() {
+    if item.is_some() && !hidden {
         ui.painter().rect_filled(span(0.0, buffered), height * 0.5, veil(0.28));
         if let Some(aim) = aimed.filter(|aim| *aim > played) {
             ui.painter().rect_filled(span(played, aim), height * 0.5, veil(0.24 * hover));
@@ -9323,7 +9835,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         ui.painter().rect_filled(span(0.0, played), height * 0.5, ACCENT);
         playhead(ui.painter(), pos2(across(played), scrub_y), hover, TEXT);
     }
-    if item.is_some() {
+    if item.is_some() && !hidden {
         let total = if duration > 0 { clock(duration) } else { "--:--".to_owned() };
         label(
             ui,
@@ -9343,6 +9855,9 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             FAINT,
             time_w,
         );
+    } else if hidden {
+        label(ui, pos2(bar_left - 8.0, scrub_y), Align2::RIGHT_CENTER, "??:??", sans(11.0), FAINT, time_w);
+        label(ui, pos2(bar_right + 8.0, scrub_y), Align2::LEFT_CENTER, "??:??", sans(11.0), FAINT, time_w);
     }
     if let Some(fraction) = aimed {
         let ms = (fraction * duration as f32) as u64;
@@ -9413,7 +9928,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             vol_rect,
             19.0,
             glass(255, 255, 255, 16),
-            Stroke::new(1.0, veil(0.14)),
+            Stroke::new(1.0_f32, veil(0.14)),
             StrokeKind::Inside,
         ),
     );
@@ -9437,6 +9952,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     )
     .clicked()
         && item.is_some()
+        && !hidden
     {
         out.push(Action::Expand(!app.expanded));
     }
@@ -9458,7 +9974,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
     engaged(ui, queue_slot, queue_open);
     right -= 34.0;
-    let singing = app.expanded && app.saved.lyrics_open;
+    let singing = app.lyrics_fullscreen;
     let lyrics_slot = Rect::from_center_size(pos2(right, mid), Vec2::splat(30.0));
     if icon_button(
         ui,
@@ -9470,9 +9986,9 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         "Fullscreen lyrics",
     )
     .clicked()
+        && !hidden
     {
-        out.push(Action::ShowLyrics(true));
-        out.push(Action::Expand(!singing));
+        out.push(Action::ToggleFullscreenLyrics(!singing));
     }
     engaged(ui, lyrics_slot, singing);
     right -= 34.0;
@@ -9500,7 +10016,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             util_rect,
             19.0,
             glass(255, 255, 255, 16),
-            Stroke::new(1.0, veil(0.14)),
+            Stroke::new(1.0_f32, veil(0.14)),
             StrokeKind::Inside,
         ),
     );
@@ -9544,6 +10060,11 @@ fn sleep_button(app: &App, ui: &mut Ui, edge: f32, mid: f32, out: &mut Vec<Actio
         let symbol = if at_end { icon::CHECK } else { icon::MUSIC_NOTE };
         if menu_row(ui, symbol, glyph(16.0), if at_end { ACCENT } else { MUTED }, "End of this song").clicked() {
             choice = Some(SleepChoice::EndOfSong);
+        }
+        menu_divider(ui);
+        if menu_row(ui, icon::MOON_STARS, glyph(16.0), MUTED, "Ambient sleep clock").clicked() {
+            out.push(Action::ToggleSleepClock(true));
+            ui.close();
         }
         if armed {
             menu_divider(ui);
@@ -9619,14 +10140,7 @@ fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         });
 }
 
-fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
-    if app.notes.is_empty() || app.expanded {
-        return;
-    }
-    let card_w = 392.0;
-    let inner_w = card_w - 36.0;
-    let mut general = Vec::new();
-    let mut android = Vec::new();
+fn split_release_notes(notes: &[String]) -> (Vec<String>, Vec<String>) {
     let cap_first = |s: &str| {
         let mut chars = s.chars();
         match chars.next() {
@@ -9634,157 +10148,1551 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
             None => String::new(),
         }
     };
-    for note in &app.notes {
+    let mut general = Vec::new();
+    let mut android = Vec::new();
+    for note in notes {
         if let Some(rest) = note.strip_prefix("Android:").map(str::trim) {
             android.push(cap_first(rest));
         } else {
             general.push(cap_first(note.trim()));
         }
     }
-    let note_icon = |text: &str| {
-        let low = text.to_ascii_lowercase();
-        if low.contains("filter") {
-            icon::FUNNEL_SIMPLE
-        } else if low.contains("history") || low.contains("autocomplete") {
-            icon::CLOCK_COUNTER_CLOCKWISE
-        } else if low.contains("radio") || low.contains("queue") || low.contains("contrast") {
-            icon::QUEUE
-        } else if low.contains("https") || low.contains("sign-in") || low.contains("privacy") {
-            icon::SHIELD_CHECK
-        } else if low.contains("post-login") || low.contains("playback") || low.contains("login") {
-            icon::PLAY_CIRCLE
-        } else if low.contains("search") || low.contains("youtube") {
-            icon::MAGNIFYING_GLASS
-        } else {
-            icon::CHECK_CIRCLE
-        }
-    };
-    let render_group = |ui: &mut Ui, heading: &str, items: &[String]| {
-        if items.is_empty() {
-            return;
-        }
-        let (hr, _) = ui.allocate_exact_size(vec2(inner_w, 18.0), Sense::hover());
-        ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, heading, medium(10.5), FAINT);
-        ui.add_space(4.0);
-        for item in items {
-            let text_w = inner_w - 50.0;
-            let mut job = LayoutJob::default();
-            job.wrap = TextWrapping::wrap_at_width(text_w);
-            job.append(
-                item.as_str(),
-                0.0,
-                egui::TextFormat {
-                    font_id: sans(12.2),
-                    color: Color32::from_rgb(228, 229, 234),
-                    line_height: Some(17.0),
-                    ..Default::default()
-                },
-            );
-            let galley = ui.painter().layout_job(job);
-            let row_h = (galley.size().y + 14.0).max(38.0);
-            let (row, _) = ui.allocate_exact_size(vec2(inner_w, row_h), Sense::hover());
-            ui.painter().rect(
-                row,
-                10.0,
-                Color32::from_rgb(26, 27, 33),
-                Stroke::new(1.0_f32, veil(0.07)),
-                StrokeKind::Inside,
-            );
-            let badge = pos2(row.left() + 20.0, row.center().y);
-            ui.painter().circle_filled(badge, 12.0, Color32::from_rgb(38, 40, 48));
-            ui.painter().text(badge, Align2::CENTER_CENTER, note_icon(item), glyph(12.5), ACCENT);
-            ui.painter().galley(
-                pos2(row.left() + 40.0, row.center().y - galley.size().y * 0.5),
-                galley,
-                TEXT,
-            );
-            ui.add_space(6.0);
-        }
-    };
+    (general, android)
+}
 
-    egui::Area::new(Id::new("release-notes"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::LEFT_BOTTOM, vec2(18.0, -(BAR_HEIGHT + 24.0)))
-        .show(ctx, |ui| {
-            Frame::new()
-                .fill(Color32::from_rgb(17, 18, 23))
-                .stroke(Stroke::new(1.0_f32, veil(0.16)))
+fn note_icon(text: &str) -> &'static str {
+    let low = text.to_ascii_lowercase();
+    if low.contains("filter") {
+        icon::FUNNEL_SIMPLE
+    } else if low.contains("history") || low.contains("autocomplete") {
+        icon::CLOCK_COUNTER_CLOCKWISE
+    } else if low.contains("radio") || low.contains("queue") || low.contains("contrast") {
+        icon::QUEUE
+    } else if low.contains("https") || low.contains("sign-in") || low.contains("privacy") {
+        icon::SHIELD_CHECK
+    } else if low.contains("lyric") || low.contains("font") || low.contains("vibe") {
+        icon::TEXT_AA
+    } else if low.contains("backdrop") || low.contains("wallpaper") || low.contains("glass") || low.contains("tint") || low.contains("theme") {
+        icon::DROP
+    } else if low.contains("fix") || low.contains("bug") || low.contains("overlap") {
+        icon::CHECK_CIRCLE
+    } else if low.contains("redesign") || low.contains("what's new") || low.contains("layout") {
+        icon::SLIDERS_HORIZONTAL
+    } else if low.contains("post-login") || low.contains("playback") || low.contains("login") {
+        icon::PLAY_CIRCLE
+    } else if low.contains("search") || low.contains("youtube") {
+        icon::MAGNIFYING_GLASS
+    } else {
+        icon::CHECK_CIRCLE
+    }
+}
+
+fn updates_view(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
+    let full = ui.available_width();
+    let width = full.min(SETTINGS_WIDTH);
+    let pad_x = ((full - width) * 0.5).max(0.0);
+    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let (general, android) = split_release_notes(&app.installed_notes);
+
+    ui.add_space(6.0);
+    let (title, _) = ui.allocate_exact_size(vec2(full, 88.0), Sense::hover());
+    label(ui, pos2(title.left() + pad_x, title.top() + 8.0), Align2::LEFT_TOP, "Updates", display(46.0), TEXT, width);
+    label(
+        ui,
+        pos2(title.left() + pad_x + 2.0, title.bottom() - 8.0),
+        Align2::LEFT_BOTTOM,
+        "Manage desktop updates and review release highlights without popups.",
+        sans(13.5),
+        MUTED,
+        width,
+    );
+    ui.add_space(14.0);
+
+    ui.horizontal(|ui| {
+        if pad_x > 0.0 {
+            ui.add_space(pad_x);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            let inner_w = width - 48.0;
+            let status_card = Frame::new()
+                .fill(card_fill)
+                .stroke(Stroke::new(1.0_f32, veil(0.18)))
                 .corner_radius(CornerRadius::same(18))
-                .shadow(Shadow {
-                    offset: [0, 14],
-                    blur: 36,
-                    spread: 0,
-                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 185),
-                })
-                .inner_margin(Margin::same(18))
+                .inner_margin(Margin::same(24))
                 .show(ui, |ui| {
                     ui.set_width(inner_w);
-                    let (head, _) = ui.allocate_exact_size(vec2(inner_w, 38.0), Sense::hover());
-                    let pill_txt = format!("v{VERSION}");
-                    let pill_g = ui.painter().layout_no_wrap(pill_txt, medium(10.5), ON_ACCENT);
-                    let pill_r = Rect::from_min_size(pos2(head.left(), head.top() + 2.0), vec2(pill_g.size().x + 14.0, 20.0));
-                    ui.painter().rect_filled(pill_r, 10.0, ACCENT);
-                    centered_galley(ui, pill_r, pill_g, ON_ACCENT);
-                    ui.painter().text(
-                        pos2(pill_r.right() + 9.0, pill_r.center().y),
-                        Align2::LEFT_CENTER,
-                        "What's new",
-                        bold(16.0),
-                        TEXT,
+                    let (head, _) = ui.allocate_exact_size(vec2(inner_w, 34.0), Sense::hover());
+                    let badge_txt = format!("v{VERSION}");
+                    let badge_g = ui.painter().layout_no_wrap(badge_txt, medium(11.0), ON_ACCENT);
+                    let badge_r = Rect::from_min_size(pos2(head.left(), head.center().y - 11.0), vec2(badge_g.size().x + 16.0, 22.0));
+                    ui.painter().rect_filled(badge_r, 11.0, ACCENT);
+                    centered_galley(ui, badge_r, badge_g, ON_ACCENT);
+
+                    let state_label = if app.updating {
+                        "Downloading".to_owned()
+                    } else if let Some(ver) = &app.update {
+                        format!("Update available · v{ver}")
+                    } else if app.update_checking {
+                        "Checking".to_owned()
+                    } else {
+                        "Installed".to_owned()
+                    };
+                    let state_g = ui.painter().layout_no_wrap(state_label, medium(11.0), TEXT);
+                    let state_r = Rect::from_min_size(
+                        pos2(badge_r.right() + 10.0, head.center().y - 11.0),
+                        vec2(state_g.size().x + 18.0, 22.0),
                     );
-                    ui.painter().text(
-                        pos2(head.left(), head.bottom() - 2.0),
-                        Align2::LEFT_BOTTOM,
-                        "Dropfast update highlights",
-                        sans(11.5),
-                        FAINT,
+                    ui.painter().rect(
+                        state_r,
+                        11.0,
+                        veil(0.08),
+                        Stroke::new(1.0_f32, veil(0.14)),
+                        StrokeKind::Inside,
                     );
-                    let close_r = Rect::from_center_size(pos2(head.right() - 14.0, head.top() + 14.0), Vec2::splat(28.0));
-                    let close_resp = ui.interact(close_r, Id::new("release-notes-close"), Sense::click());
-                    let close_hov = hover_of(ui, &close_resp);
-                    ui.painter().circle_filled(close_r.center(), 14.0, veil(0.06 + 0.08 * close_hov));
-                    ui.painter().text(
-                        close_r.center(),
-                        Align2::CENTER_CENTER,
-                        icon::X,
-                        glyph(13.0),
-                        MUTED.lerp_to_gamma(TEXT, close_hov),
-                    );
-                    if close_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        out.push(Action::CloseNotes);
-                    }
+                    centered_galley(ui, state_r, state_g, TEXT);
 
                     ui.add_space(10.0);
-                    let (div, _) = ui.allocate_exact_size(vec2(inner_w, 1.0), Sense::hover());
-                    ui.painter().rect_filled(div, 0.0, veil(0.09));
-                    ui.add_space(10.0);
+                    let heading_txt = if let Some(ver) = &app.update {
+                        format!("Dropfast v{ver} is ready")
+                    } else {
+                        "Dropfast Desktop".to_owned()
+                    };
+                    label(ui, ui.cursor().min, Align2::LEFT_TOP, &heading_txt, bold(20.0), TEXT, inner_w);
+                    ui.add_space(28.0);
+                    paragraph(ui, &app.update_status, sans(13.0), MUTED, 3);
+                    ui.add_space(16.0);
 
-                    render_group(ui, "SEARCH & DESKTOP", &general);
-                    if !general.is_empty() && !android.is_empty() {
-                        ui.add_space(6.0);
+                    let (actions, _) = ui.allocate_exact_size(vec2(inner_w, 40.0), Sense::hover());
+                    let primary_at = actions.min;
+                    let (primary_icon, primary_text, primary_action, enabled) = if app.updating {
+                        (icon::ARROW_CIRCLE_UP, "Downloading...".to_owned(), None, false)
+                    } else if let Some(ver) = &app.update {
+                        match crate::update::plan() {
+                            crate::update::Plan::InPlace => (
+                                icon::ARROW_CIRCLE_UP,
+                                format!("Install v{ver}"),
+                                Some(Action::GetUpdate),
+                                true,
+                            ),
+                            _ => (
+                                icon::ARROW_SQUARE_OUT,
+                                format!("Download v{ver}"),
+                                Some(Action::OpenRelease),
+                                true,
+                            ),
+                        }
+                    } else if app.update_checking {
+                        (icon::CLOCK_COUNTER_CLOCKWISE, "Checking...".to_owned(), None, false)
+                    } else {
+                        (icon::ARROW_CIRCLE_UP, "Check for updates".to_owned(), Some(Action::CheckUpdate), true)
+                    };
+                    if pill(ui, primary_at, Id::new("updates-primary"), primary_icon, &primary_text, true).clicked()
+                        && enabled
+                        && let Some(action) = primary_action
+                    {
+                        out.push(action);
                     }
-                    render_group(ui, "ANDROID", &android);
-
-                    ui.add_space(8.0);
-                    let (foot, _) = ui.allocate_exact_size(vec2(inner_w, 30.0), Sense::hover());
-                    ui.painter().text(
-                        foot.left_center(),
-                        Align2::LEFT_CENTER,
-                        "Shown once after update",
-                        sans(11.0),
-                        FAINT,
-                    );
-                    let btn_g = ui.painter().layout_no_wrap("Got it".to_owned(), bold(12.0), ON_ACCENT);
-                    let btn_r = Rect::from_min_size(pos2(foot.right() - 86.0, foot.top()), vec2(86.0, 30.0));
-                    let btn_resp = ui.interact(btn_r, Id::new("release-notes-ok"), Sense::click());
-                    let btn_hov = hover_of(ui, &btn_resp);
-                    ui.painter().rect_filled(btn_r, 15.0, ACCENT.gamma_multiply(0.92 + 0.08 * btn_hov));
-                    centered_galley(ui, btn_r, btn_g, ON_ACCENT);
-                    if btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        out.push(Action::CloseNotes);
+                    let secondary_at = pos2(primary_at.x + 196.0, primary_at.y);
+                    if pill(ui, secondary_at, Id::new("updates-github"), icon::ARROW_SQUARE_OUT, "GitHub releases", false).clicked() {
+                        out.push(Action::OpenRelease);
                     }
                 });
+            top_edge_highlight(ui.painter(), status_card.response.rect, 18.0);
+
+            ui.add_space(20.0);
+            let render_group = |ui: &mut Ui, heading: &str, items: &[String]| {
+                if items.is_empty() {
+                    return;
+                }
+                let (hr, _) = ui.allocate_exact_size(vec2(inner_w, 20.0), Sense::hover());
+                ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, heading, medium(10.5), FAINT);
+                ui.add_space(6.0);
+                for item in items {
+                    let text_w = inner_w - 58.0;
+                    let mut job = LayoutJob::default();
+                    job.wrap = TextWrapping::wrap_at_width(text_w);
+                    job.append(
+                        item.as_str(),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: sans(13.0),
+                            color: Color32::from_rgb(228, 229, 234),
+                            line_height: Some(18.5),
+                            ..Default::default()
+                        },
+                    );
+                    let galley = ui.painter().layout_job(job);
+                    let row_h = (galley.size().y + 18.0).max(44.0);
+                    let (row, _) = ui.allocate_exact_size(vec2(inner_w, row_h), Sense::hover());
+                    ui.painter().rect(
+                        row,
+                        12.0,
+                        veil(0.055),
+                        Stroke::new(1.0_f32, veil(0.08)),
+                        StrokeKind::Inside,
+                    );
+                    let badge = pos2(row.left() + 24.0, row.center().y);
+                    ui.painter().circle_filled(badge, 13.0, veil(0.10));
+                    ui.painter().text(badge, Align2::CENTER_CENTER, note_icon(item), glyph(13.0), ACCENT);
+                    ui.painter().galley(
+                        pos2(row.left() + 48.0, row.center().y - galley.size().y * 0.5),
+                        galley,
+                        TEXT,
+                    );
+                    ui.add_space(8.0);
+                }
+            };
+
+            let notes_card = Frame::new()
+                .fill(card_fill)
+                .stroke(Stroke::new(1.0_f32, veil(0.18)))
+                .corner_radius(CornerRadius::same(18))
+                .inner_margin(Margin::same(24))
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    let (hr, _) = ui.allocate_exact_size(vec2(inner_w, 28.0), Sense::hover());
+                    ui.painter().text(
+                        hr.left_center(),
+                        Align2::LEFT_CENTER,
+                        format!("What's new in v{VERSION}"),
+                        bold(18.0),
+                        TEXT,
+                    );
+                    ui.add_space(12.0);
+                    render_group(ui, "SEARCH & DESKTOP", &general);
+                    if !general.is_empty() && !android.is_empty() {
+                        ui.add_space(8.0);
+                    }
+                    render_group(ui, "ANDROID", &android);
+                });
+            top_edge_highlight(ui.painter(), notes_card.response.rect, 18.0);
+
+            if app.beta_supported {
+                ui.add_space(20.0);
+                updates_section(ui, app, out);
+            }
         });
+    });
+}
+
+fn local_clock_pair() -> (String, String) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(lp: *mut SystemTime);
+        }
+        let mut st = SystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        let m = months.get(st.month.saturating_sub(1) as usize).copied().unwrap_or("");
+        let d = days.get(st.day_of_week as usize).copied().unwrap_or("");
+        return (format!("{:02}:{:02}", st.hour, st.minute), format!("{d}, {} {m}", st.day));
+    }
+    #[cfg(not(windows))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let h = (secs / 3600) % 24;
+        let m = (secs / 60) % 60;
+        (format!("{h:02}:{m:02}"), "UTC".to_owned())
+    }
+}
+
+fn fullscreen_lyrics_overlay(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    if !app.lyrics_fullscreen || app.quiz_hiding_track() {
+        return;
+    }
+    let Some(item) = app.now_playing() else { return };
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        out.push(Action::ToggleFullscreenLyrics(false));
+        return;
+    }
+    let cover = app.saved.covers.of(item);
+    let cover_tint = app.art.get(ctx, cover, 1.0).map(|picture| picture.tint);
+    let palette = song_vibe_palette(Some(item), cover_tint);
+    let bg_fill = smoked_surface_rgb(backdrop_tint(app, ctx));
+    let (time_txt, date_txt) = local_clock_pair();
+    let position = app.player.position_ms();
+    let duration = app.player.duration_ms().max(1);
+    let frac = (position as f32 / duration as f32).clamp(0.0, 1.0);
+    let lyrics = app
+        .lyrics
+        .as_ref()
+        .filter(|(id, _)| id == &item.video_id)
+        .and_then(|(_, words)| match words {
+            Words::Ready(l) => Some(l),
+            _ => None,
+        });
+    let sung = lyrics
+        .filter(|l| l.synced)
+        .and_then(|l| l.lines.iter().rposition(|(start, _)| *start <= position));
+
+    egui::Area::new(Id::new("fullscreen-lyrics"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(ctx.content_rect().min)
+        .show(ctx, |ui| {
+            let rect = ctx.content_rect();
+            ui.set_min_size(rect.size());
+            let painter = ui.painter();
+            painter.rect_filled(rect, 0.0, bg_fill);
+            if let Some(pic) = app.art.get(ctx, cover, 1.0) {
+                let mut mesh = egui::Mesh::with_texture(pic.id);
+                mesh.add_rect_with_uv(
+                    rect,
+                    Rect::from_min_max(pos2(0.08, 0.08), pos2(0.92, 0.92)),
+                    Color32::from_white_alpha(68),
+                );
+                painter.add(Shape::mesh(mesh));
+            }
+            gradient(
+                painter,
+                rect,
+                [
+                    bg_fill.gamma_multiply(0.55),
+                    bg_fill.gamma_multiply(0.45),
+                    bg_fill.gamma_multiply(0.82),
+                    bg_fill.gamma_multiply(0.90),
+                ],
+            );
+
+            let close_r = Rect::from_center_size(pos2(rect.right() - 36.0, rect.top() + 34.0), Vec2::splat(36.0));
+            if icon_button(ui, close_r, Id::new("fs-lyrics-close"), icon::X, glyph(18.0), TEXT, "Close").clicked() {
+                out.push(Action::ToggleFullscreenLyrics(false));
+            }
+            let style_txt = match app.saved.lyric_style {
+                LyricStyle::Stacked => "Stacked",
+                LyricStyle::Classic => "Classic",
+            };
+            let sw_r = Rect::from_min_size(pos2(close_r.left() - 114.0, close_r.center().y - 16.0), vec2(102.0, 32.0));
+            let sw_resp = ui.interact(sw_r, Id::new("fs-lyric-style"), Sense::click());
+            let sw_hov = hover_of(ui, &sw_resp);
+            painter.rect(sw_r, 16.0, veil(0.10 + 0.08 * sw_hov), Stroke::new(1.0_f32, veil(0.20)), StrokeKind::Inside);
+            painter.text(sw_r.center(), Align2::CENTER_CENTER, style_txt, medium(12.0), TEXT);
+            if sw_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let next = match app.saved.lyric_style {
+                    LyricStyle::Stacked => LyricStyle::Classic,
+                    LyricStyle::Classic => LyricStyle::Stacked,
+                };
+                out.push(Action::SetLyricStyle(next));
+            }
+            painter.text(
+                pos2(rect.center().x, rect.top() + 32.0),
+                Align2::CENTER_CENTER,
+                format!("{date_txt}  {time_txt}"),
+                medium(12.0),
+                MUTED,
+            );
+
+            let center_w = (rect.width() * 0.78).clamp(380.0, 1040.0);
+            match (lyrics, app.saved.lyric_style) {
+                (Some(l), LyricStyle::Stacked) if !l.lines.is_empty() => {
+                    let active_idx = sung.unwrap_or(0);
+                    let prev_txt = active_idx.checked_sub(1).and_then(|i| l.lines.get(i)).map(|(_, t)| t.as_str()).unwrap_or("");
+                    let (start_ms, cur_txt) = &l.lines[active_idx];
+                    let next_txt = l.lines.get(active_idx + 1).map(|(_, t)| t.as_str()).unwrap_or("");
+                    let accent = palette[active_idx % palette.len()];
+                    let secondary = palette[(active_idx + 1) % palette.len()];
+                    let words: Vec<&str> = cur_txt.split_whitespace().collect();
+                    let next_start = l.lines.get(active_idx + 1).map_or(start_ms.saturating_add(4500), |(t, _)| *t);
+                    let span = next_start.saturating_sub(*start_ms).max(500) as f32;
+                    let line_prog = ((position.saturating_sub(*start_ms)) as f32 / span).clamp(0.0, 1.0);
+                    let mid_y = rect.center().y - 36.0;
+                    if !prev_txt.is_empty() {
+                        let pg = fit(ui, prev_txt, medium(26.0), TEXT.gamma_multiply(0.32), center_w, 1);
+                        painter.galley(pos2(rect.center().x - pg.size().x * 0.5, mid_y - 122.0), pg, TEXT.gamma_multiply(0.32));
+                    }
+                    if words.len() >= 3 {
+                        let cut = (words.len() * 2 / 3).max(1);
+                        let top = words[..cut].join(" ").to_uppercase();
+                        let bot = words[cut..].join(" ").to_uppercase();
+                        let tg = fit(ui, &top, display(72.0), TEXT, center_w, 2);
+                        let bg = fit(ui, &bot, display(82.0), accent, center_w, 2);
+                        let t_origin = pos2(rect.center().x - tg.size().x * 0.5, mid_y - tg.size().y + 6.0);
+                        let b_origin = pos2(rect.center().x - bg.size().x * 0.5, mid_y + 6.0);
+                        let clip = rect.expand(8.0);
+                        painter.galley_with_override_text_color(t_origin, tg.clone(), TEXT.gamma_multiply(0.38));
+                        paint_feathered_galley(painter, clip, t_origin, &tg, TEXT, (line_prog * 1.45).clamp(0.0, 1.0), 1.0);
+                        painter.galley_with_override_text_color(b_origin, bg.clone(), accent.gamma_multiply(0.36));
+                        paint_feathered_galley(painter, clip, b_origin, &bg, accent, ((line_prog - 0.35) / 0.65).clamp(0.0, 1.0), 1.0);
+                    } else {
+                        let main_g = fit(ui, &cur_txt.to_uppercase(), display(78.0), secondary, center_w, 2);
+                        let orig = pos2(rect.center().x - main_g.size().x * 0.5, mid_y - main_g.size().y * 0.5);
+                        painter.galley_with_override_text_color(orig, main_g.clone(), secondary.gamma_multiply(0.36));
+                        paint_feathered_galley(painter, rect.expand(8.0), orig, &main_g, secondary, line_prog, 1.0);
+                    }
+                    if !next_txt.is_empty() {
+                        let ng = fit(ui, next_txt, medium(24.0), TEXT.gamma_multiply(0.42), center_w, 1);
+                        painter.galley(pos2(rect.center().x - ng.size().x * 0.5, mid_y + 114.0), ng, TEXT.gamma_multiply(0.42));
+                    }
+                }
+                (Some(l), LyricStyle::Classic) if !l.lines.is_empty() => {
+                    let active_idx = sung.unwrap_or(0);
+                    let start = active_idx.saturating_sub(3);
+                    let end = (active_idx + 4).min(l.lines.len());
+                    let base_y = rect.center().y - ((end - start) as f32 * 44.0) * 0.5 - 20.0;
+                    for (slot, i) in (start..end).enumerate() {
+                        let txt = &l.lines[i].1;
+                        if txt.is_empty() {
+                            continue;
+                        }
+                        let is_cur = i == active_idx;
+                        let col = if is_cur { palette[i % palette.len()] } else { TEXT.gamma_multiply(0.38) };
+                        let g = fit(ui, txt, if is_cur { bold(32.0) } else { medium(21.0) }, col, center_w, 1);
+                        painter.galley(pos2(rect.center().x - g.size().x * 0.5, base_y + slot as f32 * 44.0), g, col);
+                    }
+                }
+                _ => {
+                    let g = fit(ui, "No synced lyrics for this track", medium(24.0), MUTED, center_w, 1);
+                    painter.galley(pos2(rect.center().x - g.size().x * 0.5, rect.center().y - 30.0), g, MUTED);
+                }
+            }
+
+            let arc_w = (rect.width() * 0.44).clamp(280.0, 560.0);
+            let arc_y = rect.bottom() - 122.0;
+            let arc_steps = 40usize;
+            let mut full_arc = Vec::with_capacity(arc_steps + 1);
+            let mut done_arc = Vec::new();
+            for s in 0..=arc_steps {
+                let t = s as f32 / arc_steps as f32;
+                let x = rect.center().x - arc_w * 0.5 + t * arc_w;
+                let curve = (t - 0.5) * 2.0;
+                let y = arc_y - curve * curve * 14.0;
+                let pt = pos2(x, y);
+                full_arc.push(pt);
+                if t <= frac {
+                    done_arc.push(pt);
+                }
+            }
+            painter.add(Shape::line(full_arc, Stroke::new(2.0_f32, veil(0.22))));
+            if done_arc.len() >= 2 {
+                let last = *done_arc.last().unwrap();
+                painter.add(Shape::line(done_arc, Stroke::new(2.5_f32, ACCENT)));
+                painter.circle_filled(last, 4.5, TEXT);
+            }
+            let seek_r = Rect::from_center_size(pos2(rect.center().x, arc_y - 6.0), vec2(arc_w, 28.0));
+            let seek_resp = ui.interact(seek_r, Id::new("fs-lyrics-seek"), Sense::click_and_drag());
+            if (seek_resp.clicked() || seek_resp.dragged())
+                && let Some(ptr) = seek_resp.interact_pointer_pos()
+            {
+                let f = ((ptr.x - seek_r.left()) / seek_r.width()).clamp(0.0, 1.0);
+                out.push(Action::Seek((f * duration as f32) as u64));
+            }
+            painter.text(pos2(rect.center().x - arc_w * 0.5, arc_y + 10.0), Align2::LEFT_CENTER, clock(position), sans(11.5), MUTED);
+            painter.text(pos2(rect.center().x + arc_w * 0.5, arc_y + 10.0), Align2::RIGHT_CENTER, clock(duration), sans(11.5), MUTED);
+            painter.text(pos2(rect.center().x, arc_y + 30.0), Align2::CENTER_CENTER, &item.title, bold(15.0), TEXT);
+            painter.text(pos2(rect.center().x, arc_y + 49.0), Align2::CENTER_CENTER, &item.subtitle, sans(12.5), MUTED);
+
+            let cy = rect.bottom() - 42.0;
+            let play_r = Rect::from_center_size(pos2(rect.center().x, cy), Vec2::splat(42.0));
+            if icon_button(
+                ui,
+                play_r,
+                Id::new("fs-lyrics-play"),
+                if app.playing() { icon::PAUSE } else { icon::PLAY },
+                solid(20.0),
+                TEXT,
+                "Play / Pause",
+            )
+            .clicked()
+            {
+                out.push(Action::Toggle);
+            }
+            if icon_button(ui, Rect::from_center_size(pos2(rect.center().x - 52.0, cy), Vec2::splat(34.0)), Id::new("fs-prev"), icon::SKIP_BACK, solid(16.0), MUTED, "Previous").clicked() {
+                out.push(Action::Previous);
+            }
+            if icon_button(ui, Rect::from_center_size(pos2(rect.center().x + 52.0, cy), Vec2::splat(34.0)), Id::new("fs-next"), icon::SKIP_FORWARD, solid(16.0), MUTED, "Next").clicked() {
+                out.push(Action::Next);
+            }
+            if app.playing() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        });
+}
+
+fn sleep_clock_overlay(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    if !app.sleep_clock_open {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        out.push(Action::ToggleSleepClock(false));
+        return;
+    }
+    let (time_txt, date_txt) = local_clock_pair();
+    let bg_fill = smoked_surface_rgb(backdrop_tint(app, ctx));
+    egui::Area::new(Id::new("sleep-clock"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(ctx.content_rect().min)
+        .show(ctx, |ui| {
+            let rect = ctx.content_rect();
+            ui.set_min_size(rect.size());
+            let painter = ui.painter();
+            painter.rect_filled(rect, 0.0, bg_fill);
+            if let Some(cover) = liquid_backdrop_cover(app)
+                && let Some(pic) = app.art.get(ctx, cover, 1.0)
+            {
+                let mut mesh = egui::Mesh::with_texture(pic.id);
+                mesh.add_rect_with_uv(
+                    rect,
+                    Rect::from_min_max(pos2(0.08, 0.08), pos2(0.92, 0.92)),
+                    Color32::from_white_alpha(86),
+                );
+                painter.add(Shape::mesh(mesh));
+            }
+            gradient(
+                painter,
+                rect,
+                [
+                    bg_fill.gamma_multiply(0.45),
+                    bg_fill.gamma_multiply(0.35),
+                    bg_fill.gamma_multiply(0.75),
+                    bg_fill.gamma_multiply(0.85),
+                ],
+            );
+            let close_r = Rect::from_center_size(pos2(rect.right() - 36.0, rect.top() + 34.0), Vec2::splat(36.0));
+            if icon_button(ui, close_r, Id::new("sleep-clock-close"), icon::X, glyph(18.0), MUTED, "Close clock").clicked() {
+                out.push(Action::ToggleSleepClock(false));
+            }
+            painter.text(pos2(rect.center().x, rect.center().y - 108.0), Align2::CENTER_CENTER, &date_txt, medium(18.0), MUTED);
+            painter.text(pos2(rect.center().x, rect.center().y), Align2::CENTER_CENTER, &time_txt, display(180.0), TEXT.gamma_multiply(0.94));
+            if let Some(item) = app.now_playing() {
+                painter.text(pos2(rect.center().x, rect.center().y + 102.0), Align2::CENTER_CENTER, format!("{} · {}", item.title, item.subtitle), medium(14.5), MUTED);
+            }
+            if let Some(mins) = app.sleep.minutes_left(Instant::now()) {
+                painter.text(pos2(rect.center().x, rect.center().y + 128.0), Align2::CENTER_CENTER, format!("Sleep timer · {mins}m remaining"), sans(12.5), ACCENT);
+            }
+            ctx.request_repaint_after(Duration::from_secs(5));
+        });
+}
+
+fn initial_of(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "D".to_owned())
+}
+
+fn avatar_color(seed: &str) -> Color32 {
+    const PALETTE: [u32; 7] = [0x5BA8F7, 0x52C992, 0xF0BA58, 0xEC7BA2, 0xB38BFF, 0xF2846E, 0x66D2E6];
+    let hash = seed.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    rgb(PALETTE[(hash as usize) % PALETTE.len()])
+}
+
+fn draw_user_avatar(ui: &Ui, art: &Art, rect: Rect, name: &str, avatar_url: &str, tint: Color32) {
+    let radius = rect.width() * 0.5;
+    if (avatar_url.starts_with("https://") || avatar_url.starts_with("http://"))
+        && let Some(picture) = art.get(ui.ctx(), avatar_url, rect.width())
+    {
+        egui::Image::from_texture((picture.id, rect.size()))
+            .corner_radius(CornerRadius::same(radius.round().clamp(1.0, 255.0) as u8))
+            .paint_at(ui, rect);
+        ui.painter().circle_stroke(rect.center(), radius, Stroke::new(1.0_f32, veil(0.22)));
+        return;
+    }
+    ui.painter().circle(rect.center(), radius, tint.gamma_multiply(0.24), Stroke::new(1.0_f32, tint.gamma_multiply(0.45)));
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial_of(name), bold((rect.width() * 0.43).clamp(9.5, 18.0)), tint);
+}
+
+fn reaction_icon(kind: &str) -> &'static str {
+    match kind {
+        "heart" => icon::HEART,
+        "fire" => icon::FIRE,
+        "star" | "clap" => icon::STAR,
+        "music" => icon::MUSIC_NOTES,
+        _ => icon::SPARKLE,
+    }
+}
+
+fn draw_countdown_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    frac: f32,
+    color: Color32,
+    revealed: bool,
+) {
+    let ticks = 48usize;
+    let tick_inner = radius + 9.0;
+    let tick_outer = radius + 15.0;
+    for i in 0..ticks {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32 / ticks as f32) * std::f32::consts::TAU;
+        let dir = vec2(angle.cos(), angle.sin());
+        let lit = (i as f32 / ticks as f32) <= frac.clamp(0.0, 1.0);
+        let stroke_col = if revealed {
+            color.gamma_multiply(0.55)
+        } else if lit {
+            color.gamma_multiply(0.85)
+        } else {
+            veil(0.14)
+        };
+        let len_boost = if i % 4 == 0 { 2.0 } else { 0.0 };
+        painter.line_segment(
+            [center + dir * tick_inner, center + dir * (tick_outer + len_boost)],
+            Stroke::new(if i % 4 == 0 { 2.2_f32 } else { 1.4_f32 }, stroke_col),
+        );
+    }
+
+    let segs = 72usize;
+    let track_pts: Vec<Pos2> = (0..=segs)
+        .map(|i| {
+            let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+            center + vec2(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    painter.add(Shape::line(track_pts, Stroke::new(7.0_f32, veil(0.12))));
+
+    let clamped = frac.clamp(0.0, 1.0);
+    if clamped > 0.005 {
+        let arc_segs = ((segs as f32 * clamped).ceil() as usize).max(2);
+        let arc_pts: Vec<Pos2> = (0..=arc_segs)
+            .map(|i| {
+                let t = i as f32 / arc_segs as f32;
+                let a = -std::f32::consts::FRAC_PI_2 + t * clamped * std::f32::consts::TAU;
+                center + vec2(a.cos(), a.sin()) * radius
+            })
+            .collect();
+        painter.add(Shape::line(arc_pts, Stroke::new(7.0_f32, color)));
+    }
+    painter.circle_filled(center, radius - 14.0, veil(0.04));
+}
+
+fn together_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
+    let full = ui.available_width();
+    let width = full.min(1040.0);
+    let pad_x = ((full - width) * 0.5).max(0.0);
+    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let accent = accent_color(app, ui.ctx());
+    let copied_at = Id::new("listen-copied-badge");
+
+    ui.horizontal(|ui| {
+        if pad_x > 0.0 {
+            ui.add_space(pad_x);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.add_space(8.0);
+            if let Some(room) = app.listen.state.clone() {
+                let is_copied = ui
+                    .data(|d| d.get_temp::<f64>(copied_at))
+                    .is_some_and(|t| ui.input(|i| i.time) - t < 1.6);
+
+                let (hr, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
+                label(ui, hr.left_center(), Align2::LEFT_CENTER, &room.name, display(42.0), TEXT, width - 120.0);
+                let sync_slot = Rect::from_center_size(pos2(hr.right() - 56.0, hr.center().y), Vec2::splat(36.0));
+                ui.painter().circle(sync_slot.center(), 18.0, card_fill, Stroke::new(1.0_f32, veil(0.16)));
+                if icon_button(ui, sync_slot, Id::new("room-sync"), icon::ARROWS_CLOCKWISE, glyph(15.5), TEXT, "Sync room").clicked() {
+                    out.push(Action::ListenSyncNow);
+                }
+                let leave_slot = Rect::from_center_size(pos2(hr.right() - 14.0, hr.center().y), Vec2::splat(36.0));
+                ui.painter().circle(leave_slot.center(), 18.0, card_fill, Stroke::new(1.0_f32, veil(0.16)));
+                if icon_button(ui, leave_slot, Id::new("room-leave"), icon::SIGN_OUT, glyph(15.5), rgb(0xF07B7B), "Leave room").clicked() {
+                    out.push(Action::ListenLeave);
+                }
+
+                ui.add_space(6.0);
+                let (mr, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+                let mut mx = mr.left();
+                let my = mr.center().y;
+                ui.painter().circle_filled(pos2(mx + 6.0, my), 4.5, rgb(0x4AD48F));
+                mx += 16.0;
+                let listen_txt = format!("{} listening", room.members.len());
+                let lg = ui.painter().layout_no_wrap(listen_txt, medium(13.0), TEXT);
+                let lw = lg.size().x;
+                ui.painter().galley(pos2(mx, my - lg.size().y * 0.5), lg, TEXT);
+                mx += lw + 18.0;
+
+                if app.listen.is_host() {
+                    ui.painter().text(pos2(mx + 6.0, my), Align2::CENTER_CENTER, icon::CROWN, glyph(13.5), rgb(0xF0BA58));
+                    let hg = ui.painter().layout_no_wrap("Host".to_owned(), medium(13.0), rgb(0xF0BA58));
+                    let hw = hg.size().x;
+                    ui.painter().galley(pos2(mx + 18.0, my - hg.size().y * 0.5), hg, rgb(0xF0BA58));
+                    mx += hw + 34.0;
+                } else {
+                    let mg = ui.painter().layout_no_wrap("Member".to_owned(), sans(13.0), MUTED);
+                    let mw = mg.size().x;
+                    ui.painter().galley(pos2(mx, my - mg.size().y * 0.5), mg, MUTED);
+                    mx += mw + 18.0;
+                }
+
+                let code_lbl = if is_copied { "Copied!".to_owned() } else { room.code.clone() };
+                let cg = ui.painter().layout_no_wrap(code_lbl, bold(12.5), if is_copied { ON_ACCENT } else { TEXT });
+                let code_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2(cg.size().x + 36.0, 26.0));
+                let code_resp = ui.interact(code_r, Id::new("room-copy"), Sense::click());
+                let code_fill = if is_copied { accent } else { card_fill };
+                ui.painter().rect(code_r, 13.0, code_fill, Stroke::new(1.0_f32, veil(0.2)), StrokeKind::Inside);
+                ui.painter().galley(pos2(code_r.left() + 12.0, my - cg.size().y * 0.5), cg, if is_copied { ON_ACCENT } else { TEXT });
+                ui.painter().text(pos2(code_r.right() - 14.0, my), Align2::CENTER_CENTER, if is_copied { icon::CHECK } else { icon::COPY }, glyph(12.0), if is_copied { ON_ACCENT } else { MUTED });
+                if code_resp.on_hover_text("Copy room code").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.ctx().copy_text(room.code.clone());
+                    let now = ui.input(|i| i.time);
+                    ui.data_mut(|d| d.insert_temp(copied_at, now));
+                }
+                mx = code_r.right() + 10.0;
+
+                if let Some(lan) = &app.listen.lan_url {
+                    let lan_g = ui.painter().layout_no_wrap(lan.clone(), sans(11.5), MUTED);
+                    let lan_r = Rect::from_min_size(pos2(mx, my - 13.0), vec2((lan_g.size().x + 48.0).min(mr.right() - mx), 26.0));
+                    if lan_r.width() > 90.0 {
+                        let lan_resp = ui.interact(lan_r, Id::new("room-copy-lan"), Sense::click());
+                        ui.painter().rect(lan_r, 13.0, card_fill, Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                        ui.painter().text(pos2(lan_r.left() + 12.0, my), Align2::CENTER_CENTER, icon::WIFI_HIGH, glyph(12.0), accent);
+                        label(ui, pos2(lan_r.left() + 24.0, my), Align2::LEFT_CENTER, lan, sans(11.5), MUTED, lan_r.width() - 44.0);
+                        ui.painter().text(pos2(lan_r.right() - 12.0, my), Align2::CENTER_CENTER, icon::COPY, glyph(11.5), FAINT);
+                        if lan_resp.on_hover_text("Copy Wi-Fi host URL for friends").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            ui.ctx().copy_text(lan.clone());
+                            let now = ui.input(|i| i.time);
+                            ui.data_mut(|d| d.insert_temp(copied_at, now));
+                        }
+                    }
+                }
+
+                ui.add_space(18.0);
+                let hero_inner = width - 48.0;
+                let hero = Frame::new()
+                    .fill(card_fill)
+                    .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                    .corner_radius(CornerRadius::same(22))
+                    .inner_margin(Margin::same(24))
+                    .show(ui, |ui| {
+                        ui.set_width(hero_inner);
+                        ui.horizontal(|ui| {
+                            let art_sz = 148.0;
+                            let (art_r, _) = ui.allocate_exact_size(Vec2::splat(art_sz), Sense::hover());
+                            ui.painter().add(
+                                Shadow { offset: [0, 8], blur: 28, spread: 0, color: shade(0.38) }
+                                    .as_shape(art_r, 18.0),
+                            );
+                            if let Some(track) = &room.now_playing {
+                                if !track.thumb.is_empty() {
+                                    artwork(ui, &app.art, &track.thumb, art_r, 18.0);
+                                } else {
+                                    ui.painter().rect_filled(art_r, 18.0, accent.gamma_multiply(0.14));
+                                    ui.painter().text(art_r.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTES, glyph(40.0), accent);
+                                }
+                            } else {
+                                ui.painter().rect(art_r, 18.0, veil(0.05), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                                ui.painter().text(art_r.center(), Align2::CENTER_CENTER, icon::BROADCAST, glyph(40.0), MUTED);
+                            }
+                            ui.painter().rect_stroke(art_r, 18.0, Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+
+                            ui.add_space(24.0);
+                            let col_w = (hero_inner - art_sz - 24.0).max(200.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(col_w);
+                                ui.add_space(2.0);
+                                if let Some(track) = &room.now_playing {
+                                    label(ui, ui.cursor().min, Align2::LEFT_TOP, "Now playing", medium(12.0), accent, col_w);
+                                    ui.add_space(18.0);
+                                    label(ui, ui.cursor().min, Align2::LEFT_TOP, &track.title, display(30.0), TEXT, col_w);
+                                    ui.add_space(36.0);
+                                    label(ui, ui.cursor().min, Align2::LEFT_TOP, &track.artist, sans(14.5), MUTED, col_w);
+                                    ui.add_space(22.0);
+                                    let (rr, _) = ui.allocate_exact_size(vec2(col_w, 24.0), Sense::hover());
+                                    let av = Rect::from_min_size(rr.min, Vec2::splat(22.0));
+                                    let req_member = room.members.iter().find(|m| m.name == track.requested_by);
+                                    let req_avatar = req_member.map_or("", |m| m.avatar.as_str());
+                                    let req_tint = req_member.map_or_else(|| avatar_color(&track.requested_by), |m| if m.is_host { rgb(0xF0BA58) } else { avatar_color(&m.id) });
+                                    draw_user_avatar(ui, &app.art, av, &track.requested_by, req_avatar, req_tint);
+                                    label(ui, pos2(av.right() + 8.0, rr.center().y), Align2::LEFT_CENTER, &format!("Requested by {}", track.requested_by), sans(12.5), FAINT, col_w - 36.0);
+                                } else {
+                                    label(ui, ui.cursor().min, Align2::LEFT_TOP, "Room ready", medium(12.0), accent, col_w);
+                                    ui.add_space(18.0);
+                                    label(ui, ui.cursor().min, Align2::LEFT_TOP, "No track playing yet", display(26.0), TEXT, col_w);
+                                    ui.add_space(34.0);
+                                    paragraph(ui, "Play any song in Dropfast, then press Queue current song to start listening together.", sans(13.5), MUTED, 2);
+                                }
+
+                                ui.add_space(14.0);
+                                let (arow, _) = ui.allocate_exact_size(vec2(col_w, 42.0), Sense::hover());
+                                let queue_btn = pill(ui, arow.min, Id::new("room-req-cur"), icon::MUSIC_NOTES, "Queue current song", true);
+                                if queue_btn.clicked() {
+                                    out.push(Action::ListenRequestCurrent);
+                                }
+                                let bar_x = queue_btn.rect.right() + 14.0;
+                                if room.now_playing.is_some() && arow.right() - bar_x > 210.0 {
+                                    let skip_strip = Rect::from_min_max(pos2(bar_x, arow.top()), pos2(arow.right(), arow.bottom()));
+                                    ui.painter().rect(skip_strip, 21.0, veil(0.06), Stroke::new(1.0_f32, veil(0.12)), StrokeKind::Inside);
+                                    label(ui, pos2(skip_strip.left() + 16.0, skip_strip.center().y), Align2::LEFT_CENTER, "Vote skip", medium(12.5), MUTED, 70.0);
+                                    let needed = room.skip_needed.max(1);
+                                    let frac = (room.skip_votes as f32 / needed as f32).clamp(0.0, 1.0);
+                                    let prog_l = skip_strip.left() + 86.0;
+                                    let prog_r = (skip_strip.right() - 102.0).max(prog_l + 30.0);
+                                    let prog = Rect::from_min_max(pos2(prog_l, skip_strip.center().y - 3.0), pos2(prog_r, skip_strip.center().y + 3.0));
+                                    ui.painter().rect_filled(prog, 3.0, veil(0.16));
+                                    if frac > 0.0 {
+                                        ui.painter().rect_filled(Rect::from_min_size(prog.min, vec2(prog.width() * frac, 6.0)), 3.0, accent);
+                                    }
+                                    label(ui, pos2(prog_r + 8.0, skip_strip.center().y), Align2::LEFT_CENTER, &format!("{}/{}", room.skip_votes, needed), medium(12.0), TEXT, 32.0);
+                                    let vbtn = Rect::from_min_size(pos2(skip_strip.right() - 52.0, skip_strip.center().y - 14.0), vec2(44.0, 28.0));
+                                    let vr = ui.interact(vbtn, Id::new("room-skip"), Sense::click());
+                                    ui.painter().rect_filled(vbtn, 14.0, TEXT.lerp_to_gamma(accent, hover_of(ui, &vr) * 0.25));
+                                    ui.painter().text(vbtn.center(), Align2::CENTER_CENTER, icon::SKIP_FORWARD, solid(13.0), ON_ACCENT);
+                                    if vr.on_hover_text("Vote to skip current track").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        out.push(Action::ListenVoteSkip);
+                                    }
+                                }
+                            });
+                        });
+                    });
+                top_edge_highlight(ui.painter(), hero.response.rect, 22.0);
+                ui.add_space(16.0);
+
+                ui.horizontal(|ui| {
+                    let gap = 16.0;
+                    let left_w = ((width - gap) * 0.52).floor();
+                    let right_w = width - gap - left_w;
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        let qcard = Frame::new()
+                            .fill(card_fill)
+                            .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                            .corner_radius(CornerRadius::same(18))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                let qw = left_w - 40.0;
+                                ui.set_width(qw);
+                                let (qh, _) = ui.allocate_exact_size(vec2(qw, 26.0), Sense::hover());
+                                label(ui, qh.left_center(), Align2::LEFT_CENTER, "Up next", bold(16.0), TEXT, qw - 80.0);
+                                label(ui, qh.right_center(), Align2::RIGHT_CENTER, &format!("{} tracks", room.queue.len()), sans(12.0), FAINT, 72.0);
+                                ui.add_space(10.0);
+                                if room.queue.is_empty() {
+                                    let (er, _) = ui.allocate_exact_size(vec2(qw, 72.0), Sense::hover());
+                                    ui.painter().text(pos2(er.center().x, er.top() + 20.0), Align2::CENTER_CENTER, icon::MUSIC_NOTES, glyph(20.0), FAINT);
+                                    ui.painter().text(pos2(er.center().x, er.top() + 48.0), Align2::CENTER_CENTER, "Queue is empty. Add your current song.", sans(12.5), FAINT);
+                                } else {
+                                    for (i, t) in room.queue.iter().take(10).enumerate() {
+                                        let (r, _) = ui.allocate_exact_size(vec2(qw, 52.0), Sense::hover());
+                                        ui.painter().rect_filled(r, 12.0, veil(0.04));
+                                        label(ui, pos2(r.left() + 14.0, r.center().y), Align2::CENTER_CENTER, &format!("{}", i + 1), medium(12.0), FAINT, 20.0);
+                                        let tr = Rect::from_min_size(pos2(r.left() + 30.0, r.center().y - 18.0), Vec2::splat(36.0));
+                                        if !t.thumb.is_empty() {
+                                            artwork(ui, &app.art, &t.thumb, tr, 8.0);
+                                        } else {
+                                            ui.painter().rect_filled(tr, 8.0, veil(0.08));
+                                            ui.painter().text(tr.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTE, glyph(14.0), MUTED);
+                                        }
+                                        let tw = qw - 126.0;
+                                        label(ui, pos2(tr.right() + 12.0, r.center().y - 8.0), Align2::LEFT_CENTER, &t.title, medium(13.0), TEXT, tw);
+                                        label(ui, pos2(tr.right() + 12.0, r.center().y + 9.0), Align2::LEFT_CENTER, &format!("{} · by {}", t.artist, t.requested_by), sans(11.5), FAINT, tw);
+                                        if t.duration_ms > 0 {
+                                            label(ui, pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, &clock(t.duration_ms), sans(11.5), FAINT, 44.0);
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                }
+                            });
+                        top_edge_highlight(ui.painter(), qcard.response.rect, 18.0);
+                        ui.add_space(14.0);
+
+                        let mcard = Frame::new()
+                            .fill(card_fill)
+                            .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                            .corner_radius(CornerRadius::same(18))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                let mw = left_w - 40.0;
+                                ui.set_width(mw);
+                                let (mh, _) = ui.allocate_exact_size(vec2(mw, 24.0), Sense::hover());
+                                label(ui, mh.left_center(), Align2::LEFT_CENTER, "Members", bold(16.0), TEXT, mw - 60.0);
+                                label(ui, mh.right_center(), Align2::RIGHT_CENTER, &format!("{}", room.members.len()), sans(12.0), FAINT, 40.0);
+                                ui.add_space(10.0);
+                                for m in &room.members {
+                                    let (mr, _) = ui.allocate_exact_size(vec2(mw, 38.0), Sense::hover());
+                                    let av = Rect::from_min_size(pos2(mr.left(), mr.center().y - 14.0), Vec2::splat(28.0));
+                                    let tint = if m.is_host { rgb(0xF0BA58) } else { avatar_color(&m.id) };
+                                    draw_user_avatar(ui, &app.art, av, &m.name, &m.avatar, tint);
+                                    let is_you = app.listen.member_id.as_deref() == Some(m.id.as_str());
+                                    let sub = if m.is_host && is_you {
+                                        "Host · You"
+                                    } else if m.is_host {
+                                        "Host"
+                                    } else if is_you {
+                                        "You"
+                                    } else {
+                                        "Listening"
+                                    };
+                                    label(ui, pos2(av.right() + 10.0, mr.center().y - 6.5), Align2::LEFT_CENTER, &m.name, medium(13.0), TEXT, mw - 80.0);
+                                    label(ui, pos2(av.right() + 10.0, mr.center().y + 8.5), Align2::LEFT_CENTER, sub, sans(11.0), if m.is_host { rgb(0xF0BA58) } else { FAINT }, mw - 80.0);
+                                    if m.is_host {
+                                        ui.painter().text(pos2(mr.right() - 8.0, mr.center().y), Align2::CENTER_CENTER, icon::CROWN, glyph(14.0), rgb(0xF0BA58));
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        top_edge_highlight(ui.painter(), mcard.response.rect, 18.0);
+                    });
+
+                    ui.add_space(gap);
+
+                    ui.vertical(|ui| {
+                        ui.set_width(right_w);
+                        let ccard = Frame::new()
+                            .fill(card_fill)
+                            .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                            .corner_radius(CornerRadius::same(18))
+                            .inner_margin(Margin::same(20))
+                            .show(ui, |ui| {
+                                let cw = right_w - 40.0;
+                                ui.set_width(cw);
+                                let (ch, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                                label(ui, ch.left_center(), Align2::LEFT_CENTER, "Live chat", bold(16.0), TEXT, cw - 80.0);
+                                label(ui, ch.right_center(), Align2::RIGHT_CENTER, &format!("{} msgs", room.chat.len()), sans(12.0), FAINT, 72.0);
+                                ui.add_space(10.0);
+                                let me = app.listen.member_id.as_deref();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("room-chat-scroll")
+                                    .max_height(248.0)
+                                    .min_scrolled_height(180.0)
+                                    .auto_shrink(false)
+                                    .show(ui, |ui| {
+                                        ui.set_width(cw - 8.0);
+                                        for msg in room.chat.iter().rev().take(36).rev() {
+                                            if msg.member_id == "system" {
+                                                let g = ui.painter().layout(msg.text.clone(), sans(11.5), FAINT, cw - 36.0);
+                                                let (sr, _) = ui.allocate_exact_size(vec2(cw - 8.0, g.size().y + 10.0), Sense::hover());
+                                                let pr = Rect::from_center_size(sr.center(), vec2(g.size().x + 20.0, g.size().y + 8.0));
+                                                ui.painter().rect_filled(pr, 10.0, veil(0.05));
+                                                centered_galley(ui, pr, g, FAINT);
+                                            } else {
+                                                let mine = me == Some(msg.member_id.as_str());
+                                                let sender = room.members.iter().find(|m| m.id == msg.member_id);
+                                                let is_sender_host = sender.is_some_and(|m| m.is_host);
+                                                let sender_avatar = if !msg.avatar.is_empty() {
+                                                    msg.avatar.as_str()
+                                                } else if mine {
+                                                    app.saved.account.as_ref().map_or("", |a| a.photo.as_str())
+                                                } else {
+                                                    sender.map_or("", |m| m.avatar.as_str())
+                                                };
+                                                let sender_tint = if is_sender_host {
+                                                    rgb(0xF0BA58)
+                                                } else if mine {
+                                                    accent
+                                                } else {
+                                                    avatar_color(if msg.member_id.is_empty() { &msg.name } else { &msg.member_id })
+                                                };
+                                                let av_sz = 28.0;
+                                                let av_gap = 8.0;
+                                                let max_b = (cw - 44.0 - av_sz - av_gap) * 0.88;
+                                                let text_g = ui.painter().layout(msg.text.clone(), sans(12.5), TEXT, (max_b - 22.0).max(40.0));
+                                                let name_h = 15.0;
+                                                let crown_w = if is_sender_host { 14.0 } else { 0.0 };
+                                                let display_sender = if mine {
+                                                    format!("{} · You", msg.name)
+                                                } else {
+                                                    msg.name.clone()
+                                                };
+                                                let name_g = ui.painter().layout_no_wrap(display_sender.clone(), bold(10.5), sender_tint);
+                                                let bw = (text_g.size().x + 22.0).max(name_g.size().x + crown_w + 24.0).min(max_b.max(110.0));
+                                                let bh = (text_g.size().y + 14.0 + name_h).max(av_sz + 8.0);
+                                                let (rr, _) = ui.allocate_exact_size(vec2(cw - 8.0, bh), Sense::hover());
+                                                let (av_r, br) = if mine {
+                                                    let av_r = Rect::from_min_size(pos2(rr.right() - av_sz, rr.top() + 2.0), Vec2::splat(av_sz));
+                                                    let br = Rect::from_min_size(pos2(av_r.left() - av_gap - bw, rr.top()), vec2(bw, bh));
+                                                    (av_r, br)
+                                                } else {
+                                                    let av_r = Rect::from_min_size(pos2(rr.left(), rr.top() + 2.0), Vec2::splat(av_sz));
+                                                    let br = Rect::from_min_size(pos2(av_r.right() + av_gap, rr.top()), vec2(bw, bh));
+                                                    (av_r, br)
+                                                };
+                                                draw_user_avatar(ui, &app.art, av_r, &msg.name, sender_avatar, sender_tint);
+                                                let bfill = if mine { accent.gamma_multiply(0.20) } else { veil(0.07) };
+                                                let bstroke = if mine { accent.gamma_multiply(0.36) } else { veil(0.11) };
+                                                ui.painter().rect(br, 12.0, bfill, Stroke::new(1.0_f32, bstroke), StrokeKind::Inside);
+                                                let mut nx = br.left() + 11.0;
+                                                if is_sender_host {
+                                                    ui.painter().text(pos2(nx + 5.0, br.top() + 10.0), Align2::CENTER_CENTER, icon::CROWN, glyph(10.0), rgb(0xF0BA58));
+                                                    nx += 13.0;
+                                                }
+                                                let nw = (br.right() - 11.0 - nx).max(16.0);
+                                                label(ui, pos2(nx, br.top() + 10.0), Align2::LEFT_CENTER, &display_sender, bold(10.5), sender_tint, nw);
+                                                ui.painter().galley(pos2(br.left() + 11.0, br.top() + 7.0 + name_h), text_g, TEXT);
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+                                    });
+
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for kind in ["heart", "fire", "star", "music", "sparkle"] {
+                                        let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                                        let hv = hover_of(ui, &rresp);
+                                        ui.painter().circle(rr.center(), 16.0, veil(0.06 + 0.08 * hv), Stroke::new(1.0_f32, veil(0.12 + 0.1 * hv)));
+                                        ui.painter().text(rr.center(), Align2::CENTER_CENTER, reaction_icon(kind), glyph(14.5), if hv > 0.2 { accent } else { MUTED });
+                                        if rresp.on_hover_text(kind).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            out.push(Action::ListenReact(kind.to_owned()));
+                                        }
+                                    }
+                                    if let Some(last) = room.reactions.last() {
+                                        ui.add_space(4.0);
+                                        let (cr, _) = ui.allocate_exact_size(vec2((cw - 196.0).max(60.0), 28.0), Sense::hover());
+                                        ui.painter().text(pos2(cr.left() + 8.0, cr.center().y), Align2::LEFT_CENTER, reaction_icon(&last.kind), glyph(13.0), accent);
+                                        label(ui, pos2(cr.left() + 24.0, cr.center().y), Align2::LEFT_CENTER, &last.member_name, sans(11.5), FAINT, cr.width() - 28.0);
+                                    }
+                                });
+
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let bg = ui.painter().add(Shape::Noop);
+                                    let edit = ui.add(
+                                        egui::TextEdit::singleline(&mut app.listen.chat_draft)
+                                            .id(Id::new("room-chat-input"))
+                                            .frame(false)
+                                            .margin(Margin::symmetric(12, 9))
+                                            .desired_width(cw - 70.0)
+                                            .font(sans(12.5))
+                                            .text_color(TEXT)
+                                            .hint_text(RichText::new("Write a message...").color(FAINT)),
+                                    );
+                                    let focus = if edit.has_focus() { accent.gamma_multiply(0.6) } else { veil(0.14) };
+                                    ui.painter().set(bg, RectShape::new(edit.rect, 18.0, veil(0.06), Stroke::new(1.0_f32, focus), StrokeKind::Inside));
+                                    if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                        out.push(Action::ListenSendChat);
+                                    }
+                                    let (sr, sresp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                                    let hv = hover_of(ui, &sresp);
+                                    ui.painter().circle_filled(sr.center(), 18.0, accent.lerp_to_gamma(Color32::WHITE, 0.12 * hv));
+                                    ui.painter().text(sr.center(), Align2::CENTER_CENTER, icon::PAPER_PLANE_RIGHT, solid(15.0), ON_ACCENT);
+                                    if sresp.on_hover_text("Send message").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        out.push(Action::ListenSendChat);
+                                    }
+                                });
+                            });
+                        top_edge_highlight(ui.painter(), ccard.response.rect, 18.0);
+                    });
+                });
+            } else {
+                let (title, _) = ui.allocate_exact_size(vec2(width, 80.0), Sense::hover());
+                label(ui, pos2(title.left(), title.top() + 4.0), Align2::LEFT_TOP, "Listen Together", display(44.0), TEXT, width);
+                label(
+                    ui,
+                    pos2(title.left() + 2.0, title.bottom() - 4.0),
+                    Align2::LEFT_BOTTOM,
+                    "Share a live queue, vote-skip, chat, and reactions with friends anywhere over HTTPS.",
+                    sans(13.5),
+                    MUTED,
+                    width,
+                );
+                ui.add_space(18.0);
+
+                let identity = Frame::new()
+                    .fill(card_fill)
+                    .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                    .corner_radius(CornerRadius::same(18))
+                    .inner_margin(Margin::symmetric(20, 14))
+                    .show(ui, |ui| {
+                        let iw = width - 40.0;
+                        ui.set_width(iw);
+                        ui.horizontal(|ui| {
+                            let (av, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                            let my_photo = app.saved.account.as_ref().map_or("", |a| a.photo.as_str());
+                            draw_user_avatar(ui, &app.art, av, &app.listen.display_name, my_photo, accent);
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Your name").font(medium(12.5)).color(MUTED));
+                            ui.add_space(8.0);
+                            let bg = ui.painter().add(Shape::Noop);
+                            let name_edit = ui.add(
+                                egui::TextEdit::singleline(&mut app.listen.display_name)
+                                    .id(Id::new("listen-name"))
+                                    .frame(false)
+                                    .margin(Margin::symmetric(12, 7))
+                                    .desired_width(210.0)
+                                    .font(medium(13.0))
+                                    .text_color(TEXT),
+                            );
+                            let st = if name_edit.has_focus() { accent.gamma_multiply(0.6) } else { veil(0.14) };
+                            ui.painter().set(bg, RectShape::new(name_edit.rect, 10.0, veil(0.06), Stroke::new(1.0_f32, st), StrokeKind::Inside));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                let (ar, aresp) = ui.allocate_exact_size(vec2(118.0, 30.0), Sense::click());
+                                let hv = hover_of(ui, &aresp);
+                                let on = app.listen.show_advanced;
+                                ui.painter().rect(ar, 15.0, veil(if on { 0.14 } else { 0.05 + 0.06 * hv }), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                                ui.painter().text(pos2(ar.left() + 14.0, ar.center().y), Align2::CENTER_CENTER, icon::SLIDERS_HORIZONTAL, glyph(12.5), if on { accent } else { MUTED });
+                                ui.painter().text(pos2(ar.left() + 28.0, ar.center().y), Align2::LEFT_CENTER, "Relay URL", medium(12.0), if on { TEXT } else { MUTED });
+                                ui.painter().text(pos2(ar.right() - 14.0, ar.center().y), Align2::CENTER_CENTER, if on { icon::CARET_DOWN } else { icon::CARET_RIGHT }, glyph(11.0), FAINT);
+                                if aresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    app.listen.show_advanced = !app.listen.show_advanced;
+                                }
+                            });
+                        });
+                        if app.listen.show_advanced {
+                            ui.add_space(12.0);
+                            let bg0 = ui.painter().add(Shape::Noop);
+                            let s0 = ui.add(
+                                egui::TextEdit::singleline(&mut app.listen.server_url)
+                                    .id(Id::new("listen-relay"))
+                                    .frame(false)
+                                    .margin(Margin::symmetric(12, 8))
+                                    .desired_width(iw - 24.0)
+                                    .font(sans(12.5))
+                                    .text_color(TEXT)
+                                    .hint_text(RichText::new("http://127.0.0.1:8787").color(FAINT)),
+                            );
+                            ui.painter().set(bg0, RectShape::new(s0.rect, 10.0, veil(0.06), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside));
+                            ui.add_space(4.0);
+                            paragraph(ui, "Uses the default secure online relay (works across Wi-Fi and mobile data). Enter http://127.0.0.1:8787 only for local offline hosting.", sans(11.5), FAINT, 2);
+                        }
+                    });
+                top_edge_highlight(ui.painter(), identity.response.rect, 18.0);
+                ui.add_space(16.0);
+
+                let gap = 16.0;
+                let hw = (width - gap) * 0.5;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(hw);
+                        let host_card = Frame::new()
+                            .fill(card_fill)
+                            .stroke(Stroke::new(1.0_f32, veil(0.18)))
+                            .corner_radius(CornerRadius::same(20))
+                            .inner_margin(Margin::same(24))
+                            .show(ui, |ui| {
+                                let inner = hw - 48.0;
+                                ui.set_width(inner);
+                                let (ic, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                                ui.painter().circle(ic.center(), 22.0, accent.gamma_multiply(0.16), Stroke::new(1.0_f32, accent.gamma_multiply(0.35)));
+                                ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon::BROADCAST, glyph(20.0), accent);
+                                ui.add_space(14.0);
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, "Host a room", bold(22.0), TEXT, inner);
+                                ui.add_space(28.0);
+                                paragraph(ui, "Creates a protected room online via HTTPS. Share the 8-character code with friends anywhere.", sans(13.0), MUTED, 2);
+                                ui.add_space(18.0);
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, "Room name", medium(11.5), FAINT, inner);
+                                ui.add_space(18.0);
+                                let bg2 = ui.painter().add(Shape::Noop);
+                                let s2 = ui.add(
+                                    egui::TextEdit::singleline(&mut app.listen.room_name_draft)
+                                        .id(Id::new("listen-room-name"))
+                                        .frame(false)
+                                        .margin(Margin::symmetric(14, 11))
+                                        .desired_width(inner - 28.0)
+                                        .font(medium(13.5))
+                                        .text_color(TEXT),
+                                );
+                                let st2 = if s2.has_focus() { accent.gamma_multiply(0.65) } else { veil(0.14) };
+                                ui.painter().set(bg2, RectShape::new(s2.rect, 12.0, veil(0.06), Stroke::new(1.0_f32, st2), StrokeKind::Inside));
+                                ui.add_space(16.0);
+                                let (br, _) = ui.allocate_exact_size(vec2(inner, 42.0), Sense::hover());
+                                let lbl = if app.listen.busy { "Starting room..." } else { "Create room" };
+                                if pill(ui, br.min, Id::new("listen-create"), icon::USERS_THREE, lbl, true).clicked() && !app.listen.busy {
+                                    out.push(Action::ListenCreate);
+                                }
+                            });
+                        top_edge_highlight(ui.painter(), host_card.response.rect, 20.0);
+                    });
+
+                    ui.add_space(gap);
+
+                    ui.vertical(|ui| {
+                        ui.set_width(hw);
+                        let join_card = Frame::new()
+                            .fill(card_fill)
+                            .stroke(Stroke::new(1.0_f32, veil(0.18)))
+                            .corner_radius(CornerRadius::same(20))
+                            .inner_margin(Margin::same(24))
+                            .show(ui, |ui| {
+                                let inner = hw - 48.0;
+                                ui.set_width(inner);
+                                let (ic, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                                ui.painter().circle(ic.center(), 22.0, veil(0.08), Stroke::new(1.0_f32, veil(0.18)));
+                                ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon::USERS_THREE, glyph(20.0), TEXT);
+                                ui.add_space(14.0);
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, "Join a room", bold(22.0), TEXT, inner);
+                                ui.add_space(28.0);
+                                paragraph(ui, "Enter the 8-character code shared by your host to sync queue, chat, and reactions.", sans(13.0), MUTED, 2);
+                                ui.add_space(18.0);
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, "Room code", medium(11.5), FAINT, inner);
+                                ui.add_space(18.0);
+                                let bg3 = ui.painter().add(Shape::Noop);
+                                let s3 = ui.add(
+                                    egui::TextEdit::singleline(&mut app.listen.join_code_draft)
+                                        .id(Id::new("listen-join-code"))
+                                        .frame(false)
+                                        .horizontal_align(Align::Center)
+                                        .margin(Margin::symmetric(14, 11))
+                                        .desired_width(inner - 28.0)
+                                        .font(bold(14.0))
+                                        .text_color(TEXT)
+                                        .hint_text(RichText::new("K7P2-QX9M").color(FAINT)),
+                                );
+                                let st3 = if s3.has_focus() { accent.gamma_multiply(0.65) } else { veil(0.14) };
+                                ui.painter().set(bg3, RectShape::new(s3.rect, 12.0, veil(0.06), Stroke::new(1.0_f32, st3), StrokeKind::Inside));
+                                if s3.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !app.listen.busy {
+                                    out.push(Action::ListenJoin);
+                                }
+                                ui.add_space(16.0);
+                                let (br, _) = ui.allocate_exact_size(vec2(inner, 42.0), Sense::hover());
+                                if pill(ui, br.min, Id::new("listen-join"), icon::CHAT_CIRCLE, "Join room", false).clicked() && !app.listen.busy {
+                                    out.push(Action::ListenJoin);
+                                }
+                            });
+                        top_edge_highlight(ui.painter(), join_card.response.rect, 20.0);
+                    });
+                });
+
+                let status = app.listen.status.trim();
+                if !status.is_empty() {
+                    let is_err = status.starts_with("Could not")
+                        || status.starts_with("Enter ")
+                        || status.starts_with("Server URL")
+                        || status.starts_with("Bad relay")
+                        || status.contains("rejected")
+                        || status.contains("not found");
+                    ui.add_space(14.0);
+                    let stroke_col = if is_err { rgb(0xF0BA58).gamma_multiply(0.45) } else { veil(0.12) };
+                    let icon_col = if is_err { rgb(0xF0BA58) } else { rgb(0x4AD48F) };
+                    let glyph_sym = if is_err { icon::WARNING_CIRCLE } else { icon::CHECK_CIRCLE };
+                    let msg_bar = Frame::new()
+                        .fill(card_fill)
+                        .stroke(Stroke::new(1.0_f32, stroke_col))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::symmetric(16, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(width - 32.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(glyph_sym).font(glyph(15.0)).color(icon_col));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(status).font(sans(12.5)).color(if is_err { TEXT } else { MUTED }));
+                            });
+                        });
+                    top_edge_highlight(ui.painter(), msg_bar.response.rect, 14.0);
+                }
+            }
+        });
+    });
+}
+
+fn quiz_view(ui: &mut Ui, app: &mut App, out: &mut Vec<Action>) {
+    let full = ui.available_width();
+    let width = full.min(980.0);
+    let pad_x = ((full - width) * 0.5).max(0.0);
+    let card_fill = surface_tint(app, ui.ctx(), 1.0);
+    let accent = accent_color(app, ui.ctx());
+    let stats = features::compute_stats(&app.saved.liked, &app.saved.recent, &app.saved.search_history);
+
+    if app.quiz.active
+        && !ui.ctx().wants_keyboard_input()
+        && let Some(round) = &app.quiz.current
+    {
+        if round.selected.is_none() {
+            for (k, idx) in [(Key::Num1, 0), (Key::Num2, 1), (Key::Num3, 2), (Key::Num4, 3)] {
+                if ui.input(|i| i.key_pressed(k)) && idx < round.choices.len() {
+                    out.push(Action::AnswerQuiz(idx));
+                }
+            }
+        } else if ui.input(|i| i.key_pressed(Key::Enter)) {
+            out.push(Action::NextQuizRound);
+        }
+    }
+
+    ui.horizontal(|ui| {
+        if pad_x > 0.0 {
+            ui.add_space(pad_x);
+        }
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.add_space(8.0);
+            let (title, _) = ui.allocate_exact_size(vec2(width, 80.0), Sense::hover());
+            label(ui, pos2(title.left(), title.top() + 4.0), Align2::LEFT_TOP, "Guess the Song", display(44.0), TEXT, width);
+            label(
+                ui,
+                pos2(title.left() + 2.0, title.bottom() - 4.0),
+                Align2::LEFT_BOTTOM,
+                "Real listening stats and a 10-round audio quiz. Track details stay hidden while guessing.",
+                sans(13.5),
+                MUTED,
+                width,
+            );
+            ui.add_space(16.0);
+
+            let inner_w = width - 44.0;
+            let stats_card = Frame::new()
+                .fill(card_fill)
+                .stroke(Stroke::new(1.0_f32, veil(0.16)))
+                .corner_radius(CornerRadius::same(18))
+                .inner_margin(Margin::same(22))
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    let (row, _) = ui.allocate_exact_size(vec2(inner_w, 56.0), Sense::hover());
+                    let profile_w = 186.0;
+                    let av = Rect::from_min_size(pos2(row.left(), row.center().y - 22.0), Vec2::splat(44.0));
+                    ui.painter().circle(av.center(), 22.0, accent.gamma_multiply(0.2), Stroke::new(1.0_f32, accent.gamma_multiply(0.45)));
+                    ui.painter().text(av.center(), Align2::CENTER_CENTER, initial_of(&app.listen.display_name), bold(17.0), accent);
+                    label(ui, pos2(av.right() + 12.0, row.center().y - 9.0), Align2::LEFT_CENTER, &app.listen.display_name, bold(15.0), TEXT, profile_w - 62.0);
+                    label(ui, pos2(av.right() + 12.0, row.center().y + 10.0), Align2::LEFT_CENTER, "Local profile", sans(11.5), FAINT, profile_w - 62.0);
+
+                    let stats_left = row.left() + profile_w;
+                    let metrics_w = (inner_w - profile_w).max(260.0);
+                    let items = [
+                        (stats.liked_count.to_string(), "Liked"),
+                        (stats.recent_count.to_string(), "Recent"),
+                        (stats.search_count.to_string(), "Searches"),
+                        (app.saved.quiz_best_score.to_string(), "Best quiz"),
+                        (app.saved.quiz_total_points.to_string(), "Points"),
+                    ];
+                    let col_w = metrics_w / items.len() as f32;
+                    for (i, (val, lbl)) in items.iter().enumerate() {
+                        let div_x = stats_left + col_w * i as f32;
+                        ui.painter().line_segment([pos2(div_x, row.top() + 8.0), pos2(div_x, row.bottom() - 8.0)], Stroke::new(1.0_f32, veil(0.08)));
+                        let cx = div_x + col_w * 0.5;
+                        ui.painter().text(pos2(cx, row.top() + 19.0), Align2::CENTER_CENTER, val, display(27.0), TEXT);
+                        ui.painter().text(pos2(cx, row.bottom() - 8.0), Align2::CENTER_CENTER, *lbl, sans(11.0), FAINT);
+                    }
+                    if !stats.top_artists.is_empty() {
+                        ui.add_space(12.0);
+                        ui.painter().line_segment([pos2(row.left(), ui.cursor().min.y), pos2(row.right(), ui.cursor().min.y)], Stroke::new(1.0_f32, veil(0.07)));
+                        ui.add_space(12.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                            ui.label(RichText::new("Top artists").font(medium(11.5)).color(FAINT));
+                            for (name, count) in &stats.top_artists {
+                                let chip_txt = format!("{name} · {count}");
+                                let cg = ui.painter().layout_no_wrap(chip_txt, sans(11.5), MUTED);
+                                let (cr, _) = ui.allocate_exact_size(vec2(cg.size().x + 20.0, 24.0), Sense::hover());
+                                ui.painter().rect(cr, 12.0, veil(0.05), Stroke::new(1.0_f32, veil(0.10)), StrokeKind::Inside);
+                                centered_galley(ui, cr, cg, MUTED);
+                            }
+                        });
+                    }
+                });
+            top_edge_highlight(ui.painter(), stats_card.response.rect, 18.0);
+            ui.add_space(18.0);
+
+            let stage_inner = width - 56.0;
+            let qcard = Frame::new()
+                .fill(card_fill)
+                .stroke(Stroke::new(1.0_f32, veil(0.18)))
+                .corner_radius(CornerRadius::same(22))
+                .inner_margin(Margin::same(28))
+                .show(ui, |ui| {
+                    ui.set_width(stage_inner);
+                    if app.quiz.active && let Some(round) = app.quiz.current.clone() {
+                        let revealed = round.selected.is_some();
+                        let picked_right = round.selected.is_some_and(|idx| round.choices.get(idx).is_some_and(|c| c.video_id == round.answer.video_id));
+                        let elapsed = round.started_at.elapsed().as_secs_f32().min(QUIZ_SECONDS as f32);
+                        let frac = if revealed { 1.0 } else { ((QUIZ_SECONDS as f32 - elapsed) / QUIZ_SECONDS as f32).clamp(0.0, 1.0) };
+                        let left_s = if revealed { 0 } else { app.quiz.seconds_left() };
+                        let ring_color = if revealed {
+                            if picked_right { rgb(0x3CD08A) } else { rgb(0xF06464) }
+                        } else if left_s <= 3 {
+                            rgb(0xF06464)
+                        } else if left_s <= 6 {
+                            rgb(0xF0BA58)
+                        } else {
+                            accent
+                        };
+
+                        ui.horizontal(|ui| {
+                            let left_col = 232.0;
+                            ui.vertical(|ui| {
+                                ui.set_width(left_col);
+                                ui.add_space(6.0);
+                                let (ring_box, _) = ui.allocate_exact_size(vec2(left_col, 224.0), Sense::hover());
+                                let center = ring_box.center();
+                                draw_countdown_ring(ui.painter(), center, 86.0, frac, ring_color, revealed);
+                                if revealed {
+                                    let sym = if picked_right { icon::CHECK } else { icon::X };
+                                    ui.painter().text(pos2(center.x, center.y - 8.0), Align2::CENTER_CENTER, sym, bold(48.0), ring_color);
+                                    let sub = if picked_right { "Correct!" } else { "Missed" };
+                                    ui.painter().text(pos2(center.x, center.y + 34.0), Align2::CENTER_CENTER, sub, medium(13.0), ring_color);
+                                } else {
+                                    ui.painter().text(pos2(center.x, center.y - 8.0), Align2::CENTER_CENTER, format!("{left_s}"), display(56.0), TEXT);
+                                    let sub = if left_s == 0 { "time's up" } else { "seconds left" };
+                                    ui.painter().text(pos2(center.x, center.y + 32.0), Align2::CENTER_CENTER, sub, sans(12.0), if left_s == 0 { rgb(0xF06464) } else { FAINT });
+                                }
+                                ui.add_space(16.0);
+                                ui.horizontal(|ui| {
+                                    let bw = 104.0;
+                                    let (r1, resp1) = ui.allocate_exact_size(vec2(bw, 36.0), Sense::click());
+                                    let h1 = hover_of(ui, &resp1);
+                                    ui.painter().rect(r1, 18.0, veil(0.06 + 0.06 * h1), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                                    ui.painter().text(pos2(r1.left() + 26.0, r1.center().y), Align2::CENTER_CENTER, icon::PLAY, solid(12.0), TEXT);
+                                    ui.painter().text(pos2(r1.left() + 40.0, r1.center().y), Align2::LEFT_CENTER, "Replay", medium(12.5), TEXT);
+                                    if resp1.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        out.push(Action::ReplayQuizSnippet);
+                                    }
+                                    ui.add_space(8.0);
+                                    let (r2, resp2) = ui.allocate_exact_size(vec2(bw, 36.0), Sense::click());
+                                    let h2 = hover_of(ui, &resp2);
+                                    let nxt_fill = if revealed { accent.lerp_to_gamma(Color32::WHITE, 0.1 * h2) } else { veil(0.06 + 0.06 * h2) };
+                                    let nxt_ink = if revealed { ON_ACCENT } else { TEXT };
+                                    ui.painter().rect(r2, 18.0, nxt_fill, Stroke::new(1.0_f32, veil(if revealed { 0.0 } else { 0.14 })), StrokeKind::Inside);
+                                    ui.painter().text(pos2(r2.left() + 26.0, r2.center().y), Align2::CENTER_CENTER, icon::SKIP_FORWARD, solid(12.5), nxt_ink);
+                                    ui.painter().text(pos2(r2.left() + 40.0, r2.center().y), Align2::LEFT_CENTER, if revealed { "Next" } else { "Skip" }, medium(12.5), nxt_ink);
+                                    if resp2.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        out.push(Action::NextQuizRound);
+                                    }
+                                });
+                            });
+
+                            ui.add_space(32.0);
+                            let right_w = (stage_inner - left_col - 32.0).max(240.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(right_w);
+                                let (top, _) = ui.allocate_exact_size(vec2(right_w, 26.0), Sense::hover());
+                                label(ui, top.left_center(), Align2::LEFT_CENTER, &format!("Round {} of {}", app.quiz.round_index + 1, app.quiz.total_rounds), medium(12.5), MUTED, right_w - 200.0);
+                                let score_txt = format!("{} pts", app.quiz.score);
+                                let sg = ui.painter().layout_no_wrap(score_txt, bold(12.0), accent);
+                                let sr = Rect::from_min_size(pos2(top.right() - sg.size().x - 22.0, top.center().y - 12.0), vec2(sg.size().x + 22.0, 24.0));
+                                ui.painter().rect(sr, 12.0, accent.gamma_multiply(0.14), Stroke::new(1.0_f32, accent.gamma_multiply(0.32)), StrokeKind::Inside);
+                                centered_galley(ui, sr, sg, accent);
+                                if app.quiz.streak >= 2 {
+                                    let stk_txt = format!("{}", app.quiz.streak);
+                                    let kg = ui.painter().layout_no_wrap(stk_txt, bold(12.0), rgb(0xF0BA58));
+                                    let kr = Rect::from_min_size(pos2(sr.left() - kg.size().x - 42.0, top.center().y - 12.0), vec2(kg.size().x + 34.0, 24.0));
+                                    ui.painter().rect(kr, 12.0, rgb(0xF0BA58).gamma_multiply(0.16), Stroke::new(1.0_f32, rgb(0xF0BA58).gamma_multiply(0.38)), StrokeKind::Inside);
+                                    ui.painter().text(pos2(kr.left() + 12.0, kr.center().y), Align2::CENTER_CENTER, icon::FIRE, glyph(12.0), rgb(0xF0BA58));
+                                    ui.painter().galley(pos2(kr.left() + 22.0, kr.center().y - kg.size().y * 0.5), kg, rgb(0xF0BA58));
+                                }
+
+                                ui.add_space(4.0);
+                                let heading = if revealed {
+                                    if picked_right { "Spot on!" } else { "Not quite" }
+                                } else {
+                                    "Which song is playing?"
+                                };
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, heading, display(28.0), TEXT, right_w);
+                                ui.add_space(40.0);
+
+                                for (idx, choice) in round.choices.iter().enumerate() {
+                                    let (cr, resp) = ui.allocate_exact_size(vec2(right_w, 56.0), Sense::click());
+                                    let hv = if revealed { 0.0 } else { hover_of(ui, &resp) };
+                                    let is_correct = choice.video_id == round.answer.video_id;
+                                    let is_chosen = round.selected == Some(idx);
+                                    let (fill, rim, badge_bg, badge_ink) = match round.selected {
+                                        Some(_) if is_correct => (rgb(0x3CD08A).gamma_multiply(0.18), rgb(0x3CD08A).gamma_multiply(0.75), rgb(0x3CD08A), ON_ACCENT),
+                                        Some(_) if is_chosen => (rgb(0xF06464).gamma_multiply(0.18), rgb(0xF06464).gamma_multiply(0.75), rgb(0xF06464), Color32::WHITE),
+                                        _ => (veil(0.05 + 0.06 * hv), veil(0.13 + 0.14 * hv), veil(0.08 + 0.08 * hv), if hv > 0.2 { TEXT } else { MUTED }),
+                                    };
+                                    ui.painter().rect(cr, 14.0, fill, Stroke::new(1.0_f32, rim), StrokeKind::Inside);
+                                    let num_r = Rect::from_center_size(pos2(cr.left() + 26.0, cr.center().y), Vec2::splat(26.0));
+                                    ui.painter().circle_filled(num_r.center(), 13.0, badge_bg);
+                                    ui.painter().text(num_r.center(), Align2::CENTER_CENTER, format!("{}", idx + 1), bold(12.0), badge_ink);
+
+                                    let tw = right_w - 92.0;
+                                    label(ui, pos2(num_r.right() + 14.0, cr.center().y - 9.0), Align2::LEFT_CENTER, &choice.title, bold(14.0), TEXT, tw);
+                                    label(ui, pos2(num_r.right() + 14.0, cr.center().y + 10.0), Align2::LEFT_CENTER, &choice.subtitle, sans(12.0), MUTED, tw);
+                                    if revealed && (is_correct || is_chosen) {
+                                        let sym = if is_correct { icon::CHECK_CIRCLE } else { icon::X_CIRCLE };
+                                        let col = if is_correct { rgb(0x3CD08A) } else { rgb(0xF06464) };
+                                        ui.painter().text(pos2(cr.right() - 22.0, cr.center().y), Align2::CENTER_CENTER, sym, glyph(20.0), col);
+                                    }
+                                    if !revealed && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        out.push(Action::AnswerQuiz(idx));
+                                    }
+                                    ui.add_space(9.0);
+                                }
+
+                                ui.add_space(6.0);
+                                if revealed {
+                                    let (rev, _) = ui.allocate_exact_size(vec2(right_w, 60.0), Sense::hover());
+                                    ui.painter().rect(rev, 14.0, veil(0.05), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                                    let art_r = Rect::from_min_size(pos2(rev.left() + 8.0, rev.center().y - 22.0), Vec2::splat(44.0));
+                                    artwork(ui, &app.art, app.saved.covers.of(&round.answer), art_r, 8.0);
+                                    let info_w = right_w - 220.0;
+                                    label(ui, pos2(art_r.right() + 12.0, rev.center().y - 8.5), Align2::LEFT_CENTER, &round.answer.title, bold(13.5), TEXT, info_w);
+                                    label(ui, pos2(art_r.right() + 12.0, rev.center().y + 9.5), Align2::LEFT_CENTER, &round.answer.subtitle, sans(11.5), MUTED, info_w);
+                                    let nxt = pill(ui, pos2(rev.right() - 154.0, rev.center().y - 21.0), Id::new("quiz-next"), icon::SKIP_FORWARD, "Next round", true);
+                                    if nxt.clicked() {
+                                        out.push(Action::NextQuizRound);
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(icon::LOCK_KEY).font(glyph(12.5)).color(FAINT));
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new("Player bar, queue, lyrics, and desktop status stay hidden until you pick. Keys 1-4 work too.").font(sans(11.5)).color(FAINT));
+                                    });
+                                }
+                            });
+                        });
+                        if !revealed {
+                            ui.ctx().request_repaint_after(Duration::from_millis(60));
+                        }
+                    } else if app.quiz.finished {
+                        ui.horizontal(|ui| {
+                            let (ic_box, _) = ui.allocate_exact_size(Vec2::splat(118.0), Sense::hover());
+                            draw_countdown_ring(ui.painter(), ic_box.center(), 42.0, 1.0, rgb(0x3CD08A), true);
+                            ui.painter().text(ic_box.center(), Align2::CENTER_CENTER, icon::TROPHY, glyph(30.0), rgb(0xF0BA58));
+                            ui.add_space(24.0);
+                            ui.vertical(|ui| {
+                                ui.set_width((stage_inner - 142.0).max(200.0));
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, "Game complete", display(30.0), TEXT, stage_inner - 142.0);
+                                ui.add_space(38.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    for (k, v) in [
+                                        ("Score", format!("{} pts", app.quiz.score)),
+                                        ("Correct", format!("{}/{}", app.quiz.correct, app.quiz.total_rounds)),
+                                        ("Best", app.saved.quiz_best_score.to_string()),
+                                    ] {
+                                        let txt = format!("{k}  {v}");
+                                        let g = ui.painter().layout_no_wrap(txt, medium(12.5), TEXT);
+                                        let (pr, _) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::hover());
+                                        ui.painter().rect(pr, 16.0, veil(0.06), Stroke::new(1.0_f32, veil(0.14)), StrokeKind::Inside);
+                                        centered_galley(ui, pr, g, TEXT);
+                                    }
+                                });
+                                ui.add_space(18.0);
+                                let (br, _) = ui.allocate_exact_size(vec2(220.0, 42.0), Sense::hover());
+                                if pill(ui, br.min, Id::new("quiz-again"), icon::TROPHY, "Play again", true).clicked() {
+                                    out.push(Action::StartQuiz);
+                                }
+                            });
+                        });
+                    } else {
+                        ui.horizontal(|ui| {
+                            let (ic_box, _) = ui.allocate_exact_size(Vec2::splat(124.0), Sense::hover());
+                            draw_countdown_ring(ui.painter(), ic_box.center(), 44.0, 0.72, accent, false);
+                            ui.painter().text(ic_box.center(), Align2::CENTER_CENTER, icon::MUSIC_NOTES, glyph(28.0), accent);
+                            ui.add_space(26.0);
+                            let rw = (stage_inner - 150.0).max(200.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(rw);
+                                label(ui, ui.cursor().min, Align2::LEFT_TOP, "Ready to test your ear?", display(28.0), TEXT, rw);
+                                ui.add_space(36.0);
+                                paragraph(ui, "Listen to songs from your liked, recent, and home tracks across 10 rounds. The player bar, queue, lyrics, and desktop status stay hidden until you answer.", sans(13.5), MUTED, 3);
+                                if let Some(err) = &app.quiz.error {
+                                    ui.add_space(10.0);
+                                    paragraph(ui, err, sans(12.5), rgb(0xF0BA58), 2);
+                                }
+                                ui.add_space(18.0);
+                                let (br, _) = ui.allocate_exact_size(vec2(240.0, 42.0), Sense::hover());
+                                if pill(ui, br.min, Id::new("quiz-start"), icon::GAME_CONTROLLER, "Start 10-round game", true).clicked() {
+                                    out.push(Action::StartQuiz);
+                                }
+                            });
+                        });
+                    }
+                });
+            top_edge_highlight(ui.painter(), qcard.response.rect, 22.0);
+        });
+    });
 }
 
 #[cfg(test)]
@@ -10158,5 +12066,37 @@ mod tests {
         assert_eq!(target, DropTarget::Root(1));
         assert_eq!(line, Some((90.0, false)));
         assert_eq!(hit, None);
+    }
+
+    #[test]
+    fn smoked_surface_keeps_backdrop_hue_and_stays_dark() {
+        let warm = smoked_surface_rgb(Color32::from_rgb(160, 138, 92));
+        assert!(warm.r() > warm.b() && warm.g() > warm.b());
+        assert!(luminance(warm) <= 0.050);
+
+        let blue = smoked_surface_rgb(Color32::from_rgb(42, 56, 176));
+        assert!(blue.b() > blue.r());
+        assert!(luminance(blue) <= 0.050);
+
+        assert_eq!(smoked_surface_rgb(Color32::from_rgb(120, 120, 120)), rgb(0x161619));
+    }
+
+    #[test]
+    fn art_vibe_palette_softens_neon_green_and_skips_neutrals() {
+        assert!(art_vibe_palette(Color32::from_rgb(40, 40, 42)).is_none());
+        let green = art_vibe_palette(Color32::from_rgb(0, 255, 60)).unwrap();
+        assert!(Hsva::from(green[0]).s <= 0.19);
+        assert_ne!(green[0], green[1]);
+    }
+
+    #[test]
+    fn split_release_notes_groups_android_and_capitalizes() {
+        let notes = vec![
+            "redesigned desktop updates tab".to_owned(),
+            "Android: added dedicated update tab".to_owned(),
+        ];
+        let (general, android) = split_release_notes(&notes);
+        assert_eq!(general, vec!["Redesigned desktop updates tab"]);
+        assert_eq!(android, vec!["Added dedicated update tab"]);
     }
 }

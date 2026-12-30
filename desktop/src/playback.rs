@@ -162,6 +162,10 @@ impl Playback {
         player.set_eq_preset(saved.eq_preset);
         player.set_bass_boost(saved.bass_boost);
         player.set_spatial_audio(saved.spatial_audio);
+        player.set_speed(saved.sound_speed);
+        player.set_reverb(saved.sound_reverb);
+        player.set_lofi(saved.sound_lofi);
+        player.set_orbit_8d(saved.sound_8d);
         Self {
             player,
             queue: saved.queue.clone(),

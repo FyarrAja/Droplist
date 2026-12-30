@@ -5,9 +5,11 @@ mod art;
 mod auth;
 mod cache;
 mod discord;
+mod features;
 mod hotkeys;
 mod library;
 mod links;
+mod listen;
 mod media;
 #[cfg(target_os = "macos")]
 mod memory;

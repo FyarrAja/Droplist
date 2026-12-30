@@ -2,15 +2,17 @@ use crate::art::Art;
 use crate::auth;
 use crate::cache::Store;
 use crate::discord::{Discord, Headline};
+use crate::features::{self, AccentTheme, BackupData, QuizState, SettingsCategory};
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
 use crate::library::{
     self, Catalog, DropTarget, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarLayout, SidebarMode, SidebarSlot,
     usable_sidebar_width,
 };
 use crate::links::{self, Link};
+use crate::listen::{self, DEFAULT_RELAY_URL, ListenSession, RoomState};
 use crate::media::Media;
 use crate::playback::{self, Playback, Replaced, Signal, Sleep, SleepChoice};
-use crate::player::{EqPreset, Player, Status};
+use crate::player::{EqPreset, Player, SoundStyle, Status};
 use crate::requests::{self, Ledger, SearchGate, Ticket, Typing};
 use crate::translate::{self, Failure};
 use crate::tray::{self, Closing, Tray};
@@ -78,6 +80,9 @@ pub enum Route {
     Liked,
     Recent,
     Settings,
+    Updates,
+    Together,
+    Quiz,
 }
 
 pub enum Load {
@@ -95,6 +100,13 @@ pub enum Backdrop {
     Rose,
     Graphite,
     Image(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LyricStyle {
+    #[default]
+    Stacked,
+    Classic,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +184,18 @@ pub struct Saved {
     pub eq_preset: EqPreset,
     pub bass_boost: bool,
     pub spatial_audio: bool,
+    pub sound_style: SoundStyle,
+    pub sound_speed: f32,
+    pub sound_reverb: f32,
+    pub sound_lofi: bool,
+    pub sound_8d: bool,
+    pub crossfade_secs: u8,
+    pub lyric_style: LyricStyle,
+    pub accent_theme: AccentTheme,
+    pub quiz_best_score: u32,
+    pub quiz_total_points: u32,
+    pub relay_url: String,
+    pub listen_name: String,
     pub block_ai_music: bool,
     pub notes_seen: String,
     pub browser: String,
@@ -293,6 +317,18 @@ impl Default for Saved {
             eq_preset: EqPreset::Auto,
             bass_boost: false,
             spatial_audio: true,
+            sound_style: SoundStyle::Original,
+            sound_speed: 1.0,
+            sound_reverb: 0.0,
+            sound_lofi: false,
+            sound_8d: false,
+            crossfade_secs: 0,
+            lyric_style: LyricStyle::Stacked,
+            accent_theme: AccentTheme::Pearl,
+            quiz_best_score: 0,
+            quiz_total_points: 0,
+            relay_url: DEFAULT_RELAY_URL.to_owned(),
+            listen_name: String::new(),
             block_ai_music: true,
             notes_seen: String::new(),
             browser: String::new(),
@@ -431,6 +467,7 @@ pub enum Action {
     SignOut,
     SwitchAccount(Account),
     Undo,
+    CheckUpdate,
     GetUpdate,
     BetaUpdates(bool),
     StayOnBeta,
@@ -471,6 +508,33 @@ pub enum Action {
     EqPreset(EqPreset),
     BassBoost(bool),
     SpatialAudio(bool),
+    SetSoundStyle(SoundStyle),
+    ToggleSoundBypass,
+    SetSoundSpeed(f32),
+    SetSoundReverb(f32),
+    SetSoundLoFi(bool),
+    SetSound8D(bool),
+    SetCrossfadeSecs(u8),
+    SetLyricStyle(LyricStyle),
+    ToggleFullscreenLyrics(bool),
+    ToggleSleepClock(bool),
+    SetAccentTheme(AccentTheme),
+    SetSettingsCategory(SettingsCategory),
+    ExportBackup,
+    ImportBackup,
+    ImportM3u,
+    StartQuiz,
+    AnswerQuiz(usize),
+    NextQuizRound,
+    ReplayQuizSnippet,
+    ListenCreate,
+    ListenJoin,
+    ListenLeave,
+    ListenSyncNow,
+    ListenSendChat,
+    ListenReact(String),
+    ListenVoteSkip,
+    ListenRequestCurrent,
     BlockAiMusic(bool),
     Sleep(SleepChoice),
     SetBackdrop(Backdrop),
@@ -511,11 +575,15 @@ enum Event {
     Cover(String, Option<String>),
     #[allow(dead_code)]
     Release(String),
+    UpdateChecked(Option<String>),
     Updated(Result<PathBuf, String>),
     Lyrics(String, Result<Option<Lyrics>, String>),
     Translation(String, String, Result<Vec<Option<String>>, Failure>),
     Discord(bool),
     Pressed(Action),
+    ListenCreated(Result<(String, String, String, RoomState, String, Option<String>), String>),
+    ListenJoined(Result<(String, String, RoomState), String>),
+    ListenSynced(Result<RoomState, String>),
 }
 
 #[cfg(feature = "capture")]
@@ -605,11 +673,16 @@ pub struct App {
     pub custom_backdrop: Option<(String, bool, egui::TextureHandle)>,
     pub custom_backdrop_blurred: Option<(String, egui::TextureHandle)>,
     pub custom_backdrop_gif: Option<(String, Vec<(egui::TextureHandle, u32)>)>,
+    pub custom_backdrop_tint: Option<egui::Color32>,
     pub wallpapers: WallpaperBrowser,
     pub saved: Saved,
     pub notice: Option<Notice>,
     pub update: Option<String>,
     pub updating: bool,
+    pub update_checking: bool,
+    pub update_status: String,
+    pub updates_unread: bool,
+    pub installed_notes: Vec<String>,
     pub beta_supported: bool,
     pub discord_linked: Option<bool>,
     pub hotkey_taken: Vec<Command>,
@@ -618,6 +691,19 @@ pub struct App {
     pub overlay_origin: Option<[f32; 2]>,
     pub overlay_snapping: bool,
     pub queue_forced: bool,
+    pub sound_bypass: bool,
+    pub sleep_clock_open: bool,
+    pub lyrics_fullscreen: bool,
+    pub settings_category: SettingsCategory,
+    pub settings_query: String,
+    pub backup_path: String,
+    pub backup_status: String,
+    pub import_path: String,
+    pub import_status: String,
+    pub quiz: QuizState,
+    pub listen: ListenSession,
+    last_listen_poll: Instant,
+    faded_track: Option<String>,
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
@@ -690,6 +776,12 @@ impl App {
         crate::phase("media done");
         let discord = saved.discord.then(|| link_discord(&sender));
         let disk = Store::open();
+        let relay_url = saved.relay_url.clone();
+        let listen_name = if saved.listen_name.is_empty() {
+            saved.account.as_ref().map_or_else(|| "Listener".to_owned(), |a| a.name.clone())
+        } else {
+            saved.listen_name.clone()
+        };
         let mut app = Self {
             #[cfg(feature = "capture")]
             capture: capture::Capture::from_environment(),
@@ -773,6 +865,7 @@ impl App {
             custom_backdrop: None,
             custom_backdrop_blurred: None,
             custom_backdrop_gif: None,
+            custom_backdrop_tint: None,
             wallpapers: WallpaperBrowser {
                 active_genre: "All",
                 active_categories: "111",
@@ -783,6 +876,10 @@ impl App {
             notice: None,
             update: None,
             updating: false,
+            update_checking: false,
+            update_status: format!("On v{VERSION}. Check GitHub Releases for newer builds."),
+            updates_unread: fresh_version,
+            installed_notes: release_notes(RELEASE_NOTES),
             beta_supported: false,
             discord_linked: None,
             hotkey_taken: Vec::new(),
@@ -791,6 +888,19 @@ impl App {
             overlay_origin: None,
             overlay_snapping: false,
             queue_forced: false,
+            sound_bypass: false,
+            sleep_clock_open: false,
+            lyrics_fullscreen: false,
+            settings_category: SettingsCategory::All,
+            settings_query: String::new(),
+            backup_path: features::default_backup_path().to_string_lossy().into_owned(),
+            backup_status: "Export or restore liked songs, history, and sound settings as JSON.".to_owned(),
+            import_path: String::new(),
+            import_status: "Paste a path to an .m3u / .m3u8 playlist file to import.".to_owned(),
+            quiz: QuizState::default(),
+            listen: ListenSession::new(relay_url, listen_name),
+            last_listen_poll: Instant::now(),
+            faded_track: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
@@ -831,7 +941,15 @@ impl App {
         self.beta_supported && update::is_beta(VERSION) && !self.saved.beta_updates && !self.saved.beta_stay
     }
 
-    fn check_for_update(&self, _refresh_clients: bool) {}
+    fn check_for_update(&mut self, _refresh_clients: bool) {
+        if self.update_checking || self.updating {
+            return;
+        }
+        self.update_checking = true;
+        self.update_status = "Checking GitHub Releases...".to_owned();
+        let beta = self.saved.beta_updates;
+        self.background(move |yt| Some(Event::UpdateChecked(update::latest(&yt.agent, beta, VERSION))));
+    }
 
     fn collect_saved(&mut self) {
         self.saved.visitor = self.yt.visitor();
@@ -842,7 +960,12 @@ impl App {
     }
 
     fn publish_presence(&mut self) {
-        let item = self.saved.current.and_then(|current| self.saved.queue.get(current));
+        let hidden = self.quiz_hiding_track();
+        let item = if hidden {
+            None
+        } else {
+            self.saved.current.and_then(|current| self.saved.queue.get(current))
+        };
         let playing = item.is_some() && !self.player.paused();
         let (position_ms, duration_ms) = (self.player.position_ms(), self.player.duration_ms());
         if let Some(media) = &mut self.media {
@@ -855,6 +978,10 @@ impl App {
             let (headline, name) = (self.saved.discord_headline, &self.saved.discord_name);
             discord.show(track, headline, name, position_ms, duration_ms);
         }
+    }
+
+    pub fn quiz_hiding_track(&self) -> bool {
+        self.quiz.active && self.quiz.current.as_ref().is_some_and(|r| r.selected.is_none())
     }
 
     fn notify(&mut self, text: impl Into<String>) {
@@ -1276,7 +1403,7 @@ impl App {
                     let _ = sender.send(Event::Page(route.clone(), ticket, Ok(Box::new(page.clone()))));
                     wake::wake();
                 }),
-                Route::Library | Route::Liked | Route::Recent | Route::Settings => return,
+                Route::Library | Route::Liked | Route::Recent | Route::Settings | Route::Updates | Route::Together | Route::Quiz => return,
             };
             let _ = sender.send(Event::Page(route, ticket, result.map(Box::new)));
             wake::wake();
@@ -1286,6 +1413,10 @@ impl App {
     fn go(&mut self, route: Route) {
         if *self.route() == route {
             return;
+        }
+        if matches!(route, Route::Updates) {
+            self.updates_unread = false;
+            self.notes.clear();
         }
         if matches!((self.route(), &route), (Route::Search(_), Route::Search(_))) {
             let leaving = self.route().clone();
@@ -1519,12 +1650,24 @@ impl App {
                 }
                 Event::Release(version) if update::is_beta(&version) && !self.saved.beta_updates => {}
                 Event::Release(version) => {
-                    self.offer(
-                        format!("{APP_NAME} {version} is out"),
-                        Some(("Update", Action::GetUpdate)),
-                        UPDATE_NOTICE_TIME,
-                    );
+                    self.update_checking = false;
+                    self.update_status = format!("v{version} is ready to install.");
+                    self.updates_unread = true;
                     self.update = Some(version);
+                }
+                Event::UpdateChecked(found) => {
+                    self.update_checking = false;
+                    match found {
+                        Some(version) if !update::is_beta(&version) || self.saved.beta_updates => {
+                            self.update_status = format!("v{version} is ready to install.");
+                            self.updates_unread = true;
+                            self.update = Some(version);
+                        }
+                        _ => {
+                            self.update = None;
+                            self.update_status = format!("No newer release found for v{VERSION}.");
+                        }
+                    }
                 }
                 Event::Updated(Ok(program)) => {
                     self.restart = Some(program);
@@ -1533,8 +1676,52 @@ impl App {
                 }
                 Event::Updated(Err(reason)) => {
                     self.updating = false;
-                    let page = Some(("Download page", Action::OpenRelease));
-                    self.offer(format!("The update did not install: {reason}"), page, UPDATE_NOTICE_TIME);
+                    self.update_status = format!("The update did not install: {reason}");
+                }
+                Event::ListenCreated(res) => {
+                    self.listen.busy = false;
+                    match res {
+                        Ok((host_id, host_token, member_token, state, used_url, lan_url)) => {
+                            self.listen.server_url = used_url;
+                            self.listen.lan_url = lan_url;
+                            self.listen.member_id = Some(host_id);
+                            self.listen.member_token = Some(member_token);
+                            self.listen.host_token = Some(host_token);
+                            self.listen.status = format!("Hosting room {}", state.code);
+                            self.listen.state = Some(state);
+                            self.last_listen_poll = Instant::now();
+                        }
+                        Err(err) => self.listen.status = err,
+                    }
+                }
+                Event::ListenJoined(res) => {
+                    self.listen.busy = false;
+                    match res {
+                        Ok((member_id, member_token, state)) => {
+                            self.listen.member_id = Some(member_id);
+                            self.listen.member_token = Some(member_token);
+                            self.listen.host_token = None;
+                            self.listen.status = format!("Joined room {}", state.code);
+                            self.listen.state = Some(state);
+                            self.last_listen_poll = Instant::now();
+                        }
+                        Err(err) => self.listen.status = err,
+                    }
+                }
+                Event::ListenSynced(res) => {
+                    self.listen.busy = false;
+                    match res {
+                        Ok(state) => {
+                            if let Some(id) = &self.listen.member_id
+                                && state.host_id != *id
+                            {
+                                self.listen.host_token = None;
+                            }
+                            self.listen.state = Some(state);
+                            self.last_listen_poll = Instant::now();
+                        }
+                        Err(err) => self.listen.status = err,
+                    }
                 }
                 Event::BackdropPicked(path) => {
                     self.saved.backdrop = Backdrop::Image(path.clone());
@@ -1561,6 +1748,7 @@ impl App {
                                     })
                                     .collect();
                                 self.custom_backdrop = None;
+                                self.custom_backdrop_tint = Some(sample_backdrop_tint(&blurred));
                                 self.custom_backdrop_blurred = Some((
                                     path.clone(),
                                     self.ctx
@@ -1573,6 +1761,7 @@ impl App {
                                 let blurred = downscale_blur(&image);
                                 let texture = self.ctx.load_texture("custom-backdrop", image, egui::TextureOptions::LINEAR);
                                 self.custom_backdrop_gif = None;
+                                self.custom_backdrop_tint = Some(sample_backdrop_tint(&blurred));
                                 self.custom_backdrop_blurred = Some((
                                     path.clone(),
                                     self.ctx
@@ -1584,6 +1773,7 @@ impl App {
                                 self.custom_backdrop = None;
                                 self.custom_backdrop_blurred = None;
                                 self.custom_backdrop_gif = None;
+                                self.custom_backdrop_tint = None;
                                 self.notify("Could not load that background image.");
                             }
                         }
@@ -1633,6 +1823,7 @@ impl App {
                             self.saved.active_wallpaper_label = Some("Wallhaven".to_owned());
                             self.custom_backdrop_gif = None;
                             let blurred = downscale_blur(&image);
+                            self.custom_backdrop_tint = Some(sample_backdrop_tint(&blurred));
                             let texture = self.ctx.load_texture("custom-backdrop", image, egui::TextureOptions::LINEAR);
                             self.custom_backdrop_blurred = Some((
                                 path.clone(),
@@ -2024,6 +2215,279 @@ impl App {
                 self.saved.spatial_audio = enabled;
                 playback.player.set_spatial_audio(enabled);
             }
+            Action::SetSoundStyle(style) => {
+                let (eq, bass, spatial, speed, reverb, lofi, orbit) = style.profile();
+                self.saved.sound_style = style;
+                self.saved.eq_preset = eq;
+                self.saved.bass_boost = bass;
+                self.saved.spatial_audio = spatial;
+                self.saved.sound_speed = speed;
+                self.saved.sound_reverb = reverb;
+                self.saved.sound_lofi = lofi;
+                self.saved.sound_8d = orbit;
+                self.sound_bypass = false;
+                playback.player.set_sound_bypass(false);
+                playback.player.set_sound_style(style);
+            }
+            Action::ToggleSoundBypass => {
+                self.sound_bypass = !self.sound_bypass;
+                playback.player.set_sound_bypass(self.sound_bypass);
+            }
+            Action::SetSoundSpeed(speed) => {
+                let clamped = speed.clamp(0.75, 1.25);
+                self.saved.sound_speed = clamped;
+                playback.player.set_speed(clamped);
+            }
+            Action::SetSoundReverb(wet) => {
+                let clamped = wet.clamp(0.0, 1.0);
+                self.saved.sound_reverb = clamped;
+                playback.player.set_reverb(clamped);
+            }
+            Action::SetSoundLoFi(enabled) => {
+                self.saved.sound_lofi = enabled;
+                playback.player.set_lofi(enabled);
+            }
+            Action::SetSound8D(enabled) => {
+                self.saved.sound_8d = enabled;
+                playback.player.set_orbit_8d(enabled);
+            }
+            Action::SetCrossfadeSecs(secs) => {
+                self.saved.crossfade_secs = secs.min(12);
+            }
+            Action::SetLyricStyle(style) => self.saved.lyric_style = style,
+            Action::ToggleFullscreenLyrics(open) => {
+                self.lyrics_fullscreen = open && self.now_playing().is_some();
+                if self.lyrics_fullscreen {
+                    self.sleep_clock_open = false;
+                    self.saved.lyrics_open = true;
+                }
+            }
+            Action::ToggleSleepClock(open) => {
+                self.sleep_clock_open = open;
+                if self.sleep_clock_open {
+                    self.lyrics_fullscreen = false;
+                }
+            }
+            Action::SetAccentTheme(theme) => self.saved.accent_theme = theme,
+            Action::SetSettingsCategory(cat) => self.settings_category = cat,
+            Action::ExportBackup => {
+                let data = BackupData {
+                    version: 1,
+                    liked: self.saved.liked.clone(),
+                    recent: self.saved.recent.clone(),
+                    search_history: self.saved.search_history.clone(),
+                    sound_speed: self.saved.sound_speed,
+                    sound_reverb: self.saved.sound_reverb,
+                    sound_lofi: self.saved.sound_lofi,
+                    sound_8d: self.saved.sound_8d,
+                    crossfade_secs: self.saved.crossfade_secs,
+                    accent_theme: self.saved.accent_theme,
+                    quiz_best_score: self.saved.quiz_best_score,
+                    quiz_total_points: self.saved.quiz_total_points,
+                };
+                let target = std::path::PathBuf::from(self.backup_path.trim());
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match features::export_backup_json(&data).and_then(|json| {
+                    std::fs::write(&target, json).map_err(|e| format!("Could not write file: {e}"))
+                }) {
+                    Ok(()) => self.backup_status = format!("Saved backup to {}", target.display()),
+                    Err(err) => self.backup_status = err,
+                }
+            }
+            Action::ImportBackup => {
+                let target = std::path::PathBuf::from(self.backup_path.trim());
+                match std::fs::read_to_string(&target)
+                    .map_err(|e| format!("Could not read file: {e}"))
+                    .and_then(|raw| features::import_backup_json(&raw))
+                {
+                    Ok(data) => {
+                        self.saved.liked = data.liked;
+                        self.saved.recent = data.recent;
+                        self.saved.search_history = data.search_history;
+                        self.saved.sound_speed = data.sound_speed.clamp(0.75, 1.25);
+                        self.saved.sound_reverb = data.sound_reverb.clamp(0.0, 1.0);
+                        self.saved.sound_lofi = data.sound_lofi;
+                        self.saved.sound_8d = data.sound_8d;
+                        self.saved.crossfade_secs = data.crossfade_secs.min(12);
+                        self.saved.accent_theme = data.accent_theme;
+                        self.saved.quiz_best_score = data.quiz_best_score.max(self.saved.quiz_best_score);
+                        self.saved.quiz_total_points = data.quiz_total_points.max(self.saved.quiz_total_points);
+                        playback.player.set_speed(self.saved.sound_speed);
+                        playback.player.set_reverb(self.saved.sound_reverb);
+                        playback.player.set_lofi(self.saved.sound_lofi);
+                        playback.player.set_orbit_8d(self.saved.sound_8d);
+                        self.backup_status = format!("Restored {} liked & {} recent tracks.", self.saved.liked.len(), self.saved.recent.len());
+                    }
+                    Err(err) => self.backup_status = err,
+                }
+            }
+            Action::ImportM3u => {
+                let path = self.import_path.trim();
+                match std::fs::read_to_string(path) {
+                    Ok(raw) => {
+                        let queries = features::parse_m3u(&raw);
+                        if queries.is_empty() {
+                            self.import_status = "No tracks found in that playlist file.".to_owned();
+                        } else {
+                            let count = queries.len();
+                            for term in queries.iter().rev().take(12) {
+                                if !self.saved.search_history.iter().any(|h| h.eq_ignore_ascii_case(term)) {
+                                    self.saved.search_history.insert(0, term.clone());
+                                }
+                            }
+                            self.saved.search_history.truncate(12);
+                            let first = queries[0].clone();
+                            self.import_status = format!("Imported {count} tracks into recent search queue.");
+                            self.query = first.clone();
+                            self.go(Route::Search(first));
+                        }
+                    }
+                    Err(err) => self.import_status = format!("Could not read playlist: {err}"),
+                }
+            }
+            Action::StartQuiz => {
+                let mut pool: Vec<Item> = self.saved.liked.clone();
+                pool.extend(self.saved.recent.iter().cloned());
+                if let Some(Load::Ready(home)) = self.pages.get(&Route::Home) {
+                    for sec in &home.sections {
+                        pool.extend(sec.items.iter().cloned());
+                    }
+                }
+                if let Some(song) = self.quiz.start(pool) {
+                    self.expanded = false;
+                    self.lyrics_fullscreen = false;
+                    self.sleep_clock_open = false;
+                    playback.play(vec![song], 0);
+                    self.publish_presence();
+                }
+            }
+            Action::AnswerQuiz(idx) => {
+                if let Some((right, earned)) = self.quiz.answer(idx) && right {
+                    self.saved.quiz_total_points = self.saved.quiz_total_points.saturating_add(earned);
+                    if self.quiz.score > self.saved.quiz_best_score {
+                        self.saved.quiz_best_score = self.quiz.score;
+                    }
+                }
+                self.publish_presence();
+            }
+            Action::NextQuizRound => {
+                if let Some(song) = self.quiz.next_round() {
+                    self.expanded = false;
+                    self.lyrics_fullscreen = false;
+                    playback.play(vec![song], 0);
+                } else if self.quiz.score > self.saved.quiz_best_score {
+                    self.saved.quiz_best_score = self.quiz.score;
+                }
+                self.publish_presence();
+            }
+            Action::ReplayQuizSnippet => {
+                if let Some(round) = &self.quiz.current {
+                    playback.play(vec![round.answer.clone()], 0);
+                }
+            }
+            Action::ListenCreate => {
+                self.saved.relay_url = self.listen.server_url.trim().to_owned();
+                self.saved.listen_name = self.listen.display_name.trim().to_owned();
+                let (server, room_name, host_name) = (
+                    self.listen.server_url.clone(),
+                    self.listen.room_name_draft.clone(),
+                    self.listen.display_name.clone(),
+                );
+                let host_avatar = self.saved.account.as_ref().map(|a| a.photo.clone()).unwrap_or_default();
+                self.listen.busy = true;
+                self.listen.status = "Creating room...".to_owned();
+                self.background(move |yt| Some(Event::ListenCreated(listen::create_room(&yt.agent, &server, &room_name, &host_name, &host_avatar))));
+            }
+            Action::ListenJoin => {
+                self.saved.relay_url = self.listen.server_url.trim().to_owned();
+                self.saved.listen_name = self.listen.display_name.trim().to_owned();
+                let (server, code, name) = (
+                    self.listen.server_url.clone(),
+                    self.listen.join_code_draft.clone(),
+                    self.listen.display_name.clone(),
+                );
+                let avatar = self.saved.account.as_ref().map(|a| a.photo.clone()).unwrap_or_default();
+                self.listen.busy = true;
+                self.listen.status = "Joining room...".to_owned();
+                self.background(move |yt| Some(Event::ListenJoined(listen::join_room(&yt.agent, &server, &code, &name, &avatar))));
+            }
+            Action::ListenLeave => {
+                if let (Some(state), Some(member_id)) = (self.listen.state.take(), self.listen.member_id.take()) {
+                    let member_token = self.listen.member_token.take().unwrap_or_default();
+                    let server = self.listen.server_url.clone();
+                    let code = state.code;
+                    self.background(move |yt| {
+                        let _ = listen::post_action(&yt.agent, &server, &code, "leave", serde_json::json!({ "memberId": member_id, "memberToken": member_token }));
+                        None
+                    });
+                }
+                self.listen.member_token = None;
+                self.listen.host_token = None;
+                self.listen.status = "Left the room.".to_owned();
+            }
+            Action::ListenSyncNow => {
+                if let Some(state) = &self.listen.state && !self.listen.busy {
+                    let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                    self.listen.busy = true;
+                    self.background(move |yt| Some(Event::ListenSynced(listen::fetch_state(&yt.agent, &server, &code))));
+                }
+            }
+            Action::ListenSendChat => {
+                let text = self.listen.chat_draft.trim().to_owned();
+                if let Some(state) = &self.listen.state && !text.is_empty() {
+                    let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                    let payload = serde_json::json!({
+                        "memberId": self.listen.member_id.clone().unwrap_or_default(),
+                        "memberToken": self.listen.member_token.clone().unwrap_or_default(),
+                        "memberName": self.listen.display_name.clone(),
+                        "avatar": self.saved.account.as_ref().map(|a| a.photo.as_str()).unwrap_or(""),
+                        "text": text,
+                    });
+                    self.listen.chat_draft.clear();
+                    self.background(move |yt| Some(Event::ListenSynced(listen::post_action(&yt.agent, &server, &code, "chat", payload))));
+                }
+            }
+            Action::ListenReact(kind) => {
+                if let Some(state) = &self.listen.state {
+                    let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                    let payload = serde_json::json!({
+                        "memberId": self.listen.member_id.clone().unwrap_or_default(),
+                        "memberToken": self.listen.member_token.clone().unwrap_or_default(),
+                        "kind": kind,
+                    });
+                    self.background(move |yt| Some(Event::ListenSynced(listen::post_action(&yt.agent, &server, &code, "react", payload))));
+                }
+            }
+            Action::ListenVoteSkip => {
+                if let Some(state) = &self.listen.state {
+                    let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                    let payload = serde_json::json!({
+                        "memberId": self.listen.member_id.clone().unwrap_or_default(),
+                        "memberToken": self.listen.member_token.clone().unwrap_or_default(),
+                    });
+                    self.background(move |yt| Some(Event::ListenSynced(listen::post_action(&yt.agent, &server, &code, "vote-skip", payload))));
+                }
+            }
+            Action::ListenRequestCurrent => {
+                if let (Some(state), Some(item)) = (&self.listen.state, self.now_playing().cloned()) {
+                    let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                    let payload = serde_json::json!({
+                        "memberId": self.listen.member_id.clone().unwrap_or_default(),
+                        "memberToken": self.listen.member_token.clone().unwrap_or_default(),
+                        "memberName": self.listen.display_name.clone(),
+                        "track": {
+                            "videoId": item.video_id,
+                            "title": item.title,
+                            "artist": item.subtitle,
+                            "thumb": self.saved.covers.of(&item),
+                            "durationMs": self.player.duration_ms(),
+                        }
+                    });
+                    self.background(move |yt| Some(Event::ListenSynced(listen::post_action(&yt.agent, &server, &code, "request", payload))));
+                }
+            }
             Action::BlockAiMusic(enabled) => {
                 self.saved.block_ai_music = enabled;
                 self.rebuild_home();
@@ -2265,6 +2729,7 @@ impl App {
                     playback.restore(replaced);
                 }
             }
+            Action::CheckUpdate => self.check_for_update(false),
             Action::GetUpdate => {
                 let Some(version) = self.update.clone().filter(|_| !self.updating) else {
                     return;
@@ -2272,19 +2737,11 @@ impl App {
                 match update::plan() {
                     Plan::InPlace => {
                         self.updating = true;
-                        self.offer(
-                            format!("Downloading {APP_NAME} {version}. It restarts by itself."),
-                            None,
-                            UPDATE_NOTICE_TIME,
-                        );
+                        self.update_status = format!("Downloading {APP_NAME} {version}. It restarts automatically.");
                         self.background(move |yt| Some(Event::Updated(update::install(&yt.agent, &version))));
                     }
                     Plan::PackageManager(command) => {
-                        self.offer(
-                            format!("{APP_NAME} {version} is out. Update it with: {command}"),
-                            None,
-                            UPDATE_NOTICE_TIME,
-                        );
+                        self.update_status = format!("{APP_NAME} {version} is out. Update with: {command}");
                     }
                     Plan::DownloadPage => self.apply(Action::OpenRelease, playback),
                 }
@@ -2318,7 +2775,10 @@ impl App {
                 self.notice = None;
                 self.ctx.open_url(egui::OpenUrl::new_tab(LATEST_RELEASE));
             }
-            Action::CloseNotes => self.notes.clear(),
+            Action::CloseNotes => {
+                self.updates_unread = false;
+                self.notes.clear();
+            }
             Action::Move(from, gap) => playback.reorder(from, gap),
             Action::Expand(open) => self.expanded = open && self.saved.current.is_some(),
             Action::RomanizeLyrics(romanized) => self.saved.lyrics_romanized = romanized,
@@ -2377,6 +2837,7 @@ impl App {
                         self.custom_backdrop = None;
                         self.custom_backdrop_blurred = None;
                         self.custom_backdrop_gif = None;
+                        self.custom_backdrop_tint = None;
                         self.saved.active_wallpaper_id = None;
                         self.saved.active_wallpaper_label = None;
                     }
@@ -2668,6 +3129,31 @@ fn downscale_blur(src: &egui::ColorImage) -> egui::ColorImage {
         source_size: egui::vec2(tw as f32, th as f32),
         pixels,
     }
+}
+
+fn sample_backdrop_tint(image: &egui::ColorImage) -> egui::Color32 {
+    let (mut r_sum, mut g_sum, mut b_sum, mut weight_sum) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for px in &image.pixels {
+        let r = px.r() as f32 / 255.0;
+        let g = px.g() as f32 / 255.0;
+        let b = px.b() as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        if max < 0.10 || min > 0.94 {
+            continue;
+        }
+        let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let weight = (0.35 + sat * 1.6) * (0.4 + max * 0.6);
+        r_sum += r * weight;
+        g_sum += g * weight;
+        b_sum += b * weight;
+        weight_sum += weight;
+    }
+    if weight_sum <= 0.001 {
+        return egui::Color32::from_rgb(28, 28, 32);
+    }
+    let avg = |sum: f32| ((sum / weight_sum).clamp(0.0, 1.0) * 255.0).round() as u8;
+    egui::Color32::from_rgb(avg(r_sum), avg(g_sum), avg(b_sum))
 }
 
 fn read_backdrop_image(path: &str, blur: bool) -> Option<egui::ColorImage> {
@@ -3031,6 +3517,37 @@ impl eframe::App for App {
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
         }
+        if self.saved.crossfade_secs > 0 && self.playing() {
+            let dur = self.player.duration_ms();
+            let pos = self.player.position_ms();
+            let fade_ms = self.saved.crossfade_secs as u64 * 1000;
+            if let Some(cur_id) = self.saved.current.and_then(|i| self.saved.queue.get(i)).map(|it| it.video_id.clone()) {
+                if self.faded_track.as_deref() != Some(cur_id.as_str()) {
+                    if dur > fade_ms + 4000 && pos + fade_ms >= dur && dur > pos + 200 {
+                        playback.player.fade_out(Duration::from_millis(dur - pos));
+                        self.faded_track = Some(cur_id);
+                    } else if self.faded_track.is_some() {
+                        playback.player.restore_level();
+                        self.faded_track = None;
+                    }
+                }
+            }
+        } else if self.faded_track.take().is_some() {
+            playback.player.restore_level();
+        }
+        if self.listen.state.is_some() && !self.listen.busy && self.last_listen_poll.elapsed() >= Duration::from_secs(2) {
+            if let Some(state) = &self.listen.state {
+                let (server, code) = (self.listen.server_url.clone(), state.code.clone());
+                self.listen.busy = true;
+                self.last_listen_poll = Instant::now();
+                let (yt, sender) = (self.yt.clone(), self.sender.clone());
+                std::thread::spawn(move || {
+                    let _ = sender.send(Event::ListenSynced(listen::fetch_state(&yt.agent, &server, &code)));
+                    wake::wake();
+                });
+            }
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
         let mut actions = if self.record(ctx) { Vec::new() } else { self.shortcuts(ctx) };
         actions.extend(ui::draw(self, ctx));
         actions.extend(ui::overlay(self, ctx));
@@ -3228,6 +3745,7 @@ impl App {
             custom_backdrop: None,
             custom_backdrop_blurred: None,
             custom_backdrop_gif: None,
+            custom_backdrop_tint: None,
             wallpapers: WallpaperBrowser::default(),
             ctx,
             yt,
@@ -3303,6 +3821,10 @@ impl App {
             notice: None,
             update: None,
             updating: false,
+            update_checking: false,
+            update_status: format!("On v{VERSION}."),
+            updates_unread: false,
+            installed_notes: Vec::new(),
             beta_supported: false,
             discord_linked: None,
             hotkey_taken: Vec::new(),
@@ -3311,6 +3833,19 @@ impl App {
             overlay_origin: None,
             overlay_snapping: false,
             queue_forced: false,
+            sound_bypass: false,
+            sleep_clock_open: false,
+            lyrics_fullscreen: false,
+            settings_category: SettingsCategory::All,
+            settings_query: String::new(),
+            backup_path: String::new(),
+            backup_status: String::new(),
+            import_path: String::new(),
+            import_status: String::new(),
+            quiz: QuizState::default(),
+            listen: ListenSession::new(DEFAULT_RELAY_URL.to_owned(), "Test".to_owned()),
+            last_listen_poll: Instant::now(),
+            faded_track: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: Vec::new(),
@@ -3783,5 +4318,14 @@ mod tests {
         let storage = stored("(volume: not_a_number");
         assert!(eframe::get_value::<Saved>(&storage, eframe::APP_KEY).is_none());
         assert!(eframe::Storage::get_string(&storage, eframe::APP_KEY).is_some());
+    }
+
+    #[test]
+    fn sample_backdrop_tint_tracks_warm_images_and_falls_back_when_blank() {
+        let warm = egui::ColorImage::filled([4, 4], egui::Color32::from_rgb(168, 140, 92));
+        let tinted = sample_backdrop_tint(&warm);
+        assert!(tinted.r() > tinted.b() && tinted.g() > tinted.b());
+        let dark = egui::ColorImage::filled([4, 4], egui::Color32::BLACK);
+        assert_eq!(sample_backdrop_tint(&dark), egui::Color32::from_rgb(28, 28, 32));
     }
 }

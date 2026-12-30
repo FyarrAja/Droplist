@@ -162,26 +162,28 @@ fun DropfastRoot(
     var showIntro by rememberSaveable { mutableStateOf(true) }
     var introAssetsReady by rememberSaveable { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
-    var updateDismissed by remember { mutableStateOf(false) }
+    var updateChecking by remember { mutableStateOf(false) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(0f) }
-    var updateMsg by remember { mutableStateOf("Versi v${BuildConfig.VERSION_NAME}") }
+    var updateMsg by remember { mutableStateOf("Versi terpasang v${BuildConfig.VERSION_NAME}") }
 
     fun triggerUpdateCheck(manual: Boolean = false) {
-        if (updateBusy) return
+        if (updateBusy || updateChecking) return
+        updateChecking = true
         if (manual) updateMsg = "Memeriksa GitHub Releases..."
         scope.launch {
             UpdateChecker.checkLatest()
                 .onSuccess { upd ->
+                    updateChecking = false
                     availableUpdate = upd
                     if (upd != null) {
-                        updateDismissed = false
                         updateMsg = "Tersedia v${upd.version} · siap dipasang langsung"
                     } else if (manual) {
                         updateMsg = "Sudah versi terbaru (v${BuildConfig.VERSION_NAME})"
                     }
                 }
                 .onFailure {
+                    updateChecking = false
                     if (manual) updateMsg = "Gagal memeriksa update"
                 }
         }
@@ -503,6 +505,7 @@ fun DropfastRoot(
                             onRetry = { loadHome() },
                             onOpenWallpaper = { showWallpaper = true },
                             onOpenAccount = { showProfile = true },
+                            hasUpdateDot = availableUpdate != null,
                             onPlayTrack = { list, idx ->
                                 list.getOrNull(idx)?.let { playback.playSingleWithRadio(it) }
                             },
@@ -547,6 +550,7 @@ fun DropfastRoot(
                             onClearSearchPlayed = { store.clearSearchPlayed() },
                             onOpenWallpaper = { showWallpaper = true },
                             onOpenAccount = { showProfile = true },
+                            hasUpdateDot = availableUpdate != null,
                             onPlayFromSearch = { list, idx ->
                                 list.getOrNull(idx)?.let {
                                     store.pushSearchPlayed(it)
@@ -788,15 +792,22 @@ fun DropfastRoot(
                 onClearSearchHistory = { store.clearSearchHistory() },
                 onClearSearchPlayed = { store.clearSearchPlayed() },
                 onClearStreamCache = { playback.clearStreamCache() },
-                updateStatusLabel = when {
-                    updateBusy -> "${(updateProgress * 100).toInt()}%"
-                    availableUpdate != null -> "Update"
-                    else -> "Cek"
-                },
+                availableUpdate = availableUpdate,
+                updateBusy = updateBusy,
+                updateChecking = updateChecking,
+                updateProgress = updateProgress,
                 updateSubtitle = updateMsg,
-                onCheckOrInstallUpdate = {
-                    val upd = availableUpdate
-                    if (upd != null && !updateBusy) startInAppUpdate(upd) else triggerUpdateCheck(manual = true)
+                onCheckUpdates = { triggerUpdateCheck(manual = true) },
+                onInstallUpdate = { availableUpdate?.let { startInAppUpdate(it) } },
+                onOpenReleases = {
+                    runCatching {
+                        ctx.startActivity(
+                            android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse("https://github.com/FyarrAja/Droplist/releases")
+                            )
+                        )
+                    }
                 }
             )
         }
@@ -847,66 +858,6 @@ fun DropfastRoot(
                     syncAccountLibrary()
                 }
             )
-        }
-
-        // Dynamic-Island update banner shown when a newer GitHub Release exists.
-        AnimatedVisibility(
-            visible = availableUpdate != null && !updateDismissed && playlistToast == null && !showIntro,
-            enter = fadeIn(tween(200)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { -it },
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 10.dp, start = 16.dp, end = 16.dp).zIndex(9f)
-        ) {
-            availableUpdate?.let { upd ->
-                Row(
-                    modifier = Modifier
-                        .shadow(16.dp, CircleShape, ambientColor = Color(0x99000000))
-                        .clip(CircleShape)
-                        .background(Brush.verticalGradient(listOf(Color(0xF0323642), Color(0xF01E2028))))
-                        .border(0.85.dp, Brush.verticalGradient(listOf(Color(0xB4FFFFFF), Color(0x2EFFFFFF))), CircleShape)
-                        .padding(start = 16.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f, fill = false)) {
-                        Text(
-                            text = if (updateBusy) "Mengunduh v${upd.version} · ${(updateProgress * 100).toInt()}%" else "Update tersedia · v${upd.version}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            maxLines = 1
-                        )
-                        if (updateBusy) {
-                            Spacer(Modifier.height(3.dp))
-                            LinearProgressIndicator(
-                                progress = { updateProgress.coerceIn(0.02f, 1f) },
-                                color = Color.White,
-                                trackColor = Color(0x30FFFFFF),
-                                modifier = Modifier.width(120.dp).height(2.dp).clip(CircleShape)
-                            )
-                        } else {
-                            Text("Pasang langsung tanpa buka browser", style = MaterialTheme.typography.labelSmall, color = Color(0xCCD4D6DE), maxLines = 1)
-                        }
-                    }
-                    if (!updateBusy) {
-                        Box(
-                            modifier = Modifier
-                                .glassButtonPill(active = true, shape = CircleShape)
-                                .clickable { startInAppUpdate(upd) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("Update", style = MaterialTheme.typography.labelSmall, color = Color.White)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .clickable { updateDismissed = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("×", style = MaterialTheme.typography.titleMedium, color = Color(0xCCFFFFFF))
-                        }
-                    }
-                }
-            }
         }
 
         // Dynamic-Island confirmation pill with song artwork & check badge
