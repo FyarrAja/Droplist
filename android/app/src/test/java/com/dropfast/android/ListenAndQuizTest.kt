@@ -8,18 +8,15 @@ import com.dropfast.android.data.detectLanguageBucket
 import com.dropfast.android.data.detectTrackVibe
 import com.dropfast.android.data.exportBackupJson
 import com.dropfast.android.data.importBackupJson
-import com.dropfast.android.data.mashupCarveBands
 import com.dropfast.android.data.parseM3u
 import com.dropfast.android.data.planSmartMix
 import com.dropfast.android.data.recommendMixTargets
 import com.dropfast.android.data.smartOrderRadio
 import com.dropfast.android.data.smartShuffleUpcoming
-import com.dropfast.android.data.suggestMashupSettings
 import com.dropfast.android.data.TrackVibe
 import com.dropfast.android.model.AccentTheme
 import com.dropfast.android.model.CustomMixRule
 import com.dropfast.android.model.LyricStyle
-import com.dropfast.android.model.MashupBlendMode
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.TrackItem
@@ -166,22 +163,5 @@ class ListenAndQuizTest {
 
         val recs = recommendMixTargets(clubA, listOf(lofi, clubB, rap))
         assertEquals(clubB.videoId, recs.first().first.videoId)
-    }
-
-    @Test
-    fun mashupPresetAndCarvingSeparateVocalAndBass() {
-        val vocal = TrackItem(title = "All Night", artist = "Beyonce", duration = "5:22", videoId = "a1")
-        val club = TrackItem(title = "Tyrant Remix", artist = "DJ X", duration = "3:40", videoId = "b1")
-        val preset = suggestMashupSettings(vocal, club)
-        assertEquals(MashupBlendMode.A_VOCAL_B_BASS, preset.blendMode)
-        assertEquals(10, preset.offsetASecs)
-        assertEquals(10, preset.offsetBSecs)
-        assertTrue(preset.title.contains("×"))
-        val (bandsA, _) = mashupCarveBands(MashupBlendMode.A_VOCAL_B_BASS, isDeckA = true)
-        val (bandsB, filterB) = mashupCarveBands(MashupBlendMode.A_VOCAL_B_BASS, isDeckA = false)
-        assertTrue(bandsA[0] < -5f)
-        assertTrue(bandsB[0] > 0f)
-        assertTrue(bandsB[4] < -3f)
-        assertTrue(filterB < 0.8f)
     }
 }

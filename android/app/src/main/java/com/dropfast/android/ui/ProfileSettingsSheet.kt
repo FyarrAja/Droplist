@@ -98,9 +98,9 @@ import java.io.File
 private val SLEEP_CHOICES = listOf(null to "Off", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
 private val PROFILE_TABS = listOf("Audio", "Tema", "Sistem", "Akun", "Update")
 private val INSTALLED_NOTES = listOf(
-    "Mode baru Gabung 2 Lagu (Mashup): putar Lagu A & Lagu B bersamaan secara real-time (ala All Night × TYRANT overlapped) dengan pemisah EQ Vokal/Bass, offset Best Part, tempo per deck, dan simpan gabungan",
-    "Auto-Mix Pintar end-of-track dipisahkan rapi di tab Transisi Auto, lengkap dengan pencarian YouTube bebas & aturan per lagu",
-    "Notifikasi sistem Android otomatis saat versi baru Dropfast tersedia"
+    "Menghapus fitur Gabung 2 Lagu (Mashup 2-in-1)",
+    "Menu EQ baru yang lebih simpel, keren & advanced: 3 tab rapi (EQ, FX, Auto-Mix), kurva 7-band sentuh langsung, plus slider cepat Bass / Vokal / Air",
+    "Dengar Bareng lebih bersih tanpa label gembok HTTPS, dan input kode room otomatis huruf besar + tanda strip (XXXX-XXXX)"
 )
 
 @Composable
@@ -140,11 +140,6 @@ fun ProfileSettingsSheet(
     onSetDefaultMixTiming: (Int, Int) -> Unit = { _, _ -> },
     onSaveCustomMixRule: (String, com.dropfast.android.model.CustomMixRule) -> Unit = { _, _ -> },
     onRemoveCustomMixRule: (String) -> Unit = {},
-    onStartMashup: (com.dropfast.android.model.SavedMashup) -> Unit = {},
-    onUpdateMashup: (Float, Float, Float, com.dropfast.android.model.MashupBlendMode) -> Unit = { _, _, _, _ -> },
-    onStopMashup: () -> Unit = {},
-    onSaveMashup: (com.dropfast.android.model.SavedMashup) -> Unit = {},
-    onRemoveMashup: (String) -> Unit = {},
     onSetTransitionMode: (TransitionMode) -> Unit = {},
     onSetAutomixSecs: (Int) -> Unit = {},
     onSetSoundStyle: (SoundStyle) -> Unit = {},
@@ -335,11 +330,6 @@ fun ProfileSettingsSheet(
                                     onSetDefaultMixTiming = onSetDefaultMixTiming,
                                     onSaveCustomMixRule = onSaveCustomMixRule,
                                     onRemoveCustomMixRule = onRemoveCustomMixRule,
-                                    onStartMashup = onStartMashup,
-                                    onUpdateMashup = onUpdateMashup,
-                                    onStopMashup = onStopMashup,
-                                    onSaveMashup = onSaveMashup,
-                                    onRemoveMashup = onRemoveMashup,
                                     onSetTransitionMode = onSetTransitionMode,
                                     onSetAutomixSecs = onSetAutomixSecs,
                                     onSetEqPreset = onSetEqPreset,

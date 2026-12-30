@@ -49,7 +49,7 @@ data class ListenSessionState(
     val hostToken: String? = null,
     val serverUrl: String = DEFAULT_RELAY_URL,
     val displayName: String = "Listener",
-    val status: String = "Terhubung ke relay HTTPS online. Bisa beda Wi-Fi atau kota.",
+    val status: String = "",
     val syncStatus: String = "Ready",
     val isError: Boolean = false,
     val busy: Boolean = false,

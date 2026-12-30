@@ -278,8 +278,6 @@ pub struct Saved {
     pub mix_outro_offset_secs: u8,
     #[serde(default)]
     pub mix_rules: BTreeMap<String, CustomMixRule>,
-    #[serde(default)]
-    pub saved_mashups: Vec<playback::SavedMashup>,
     pub lyric_style: LyricStyle,
     pub accent_theme: AccentTheme,
     pub quiz_best_score: u32,
@@ -421,7 +419,6 @@ impl Default for Saved {
             mix_cue_in_secs: 0,
             mix_outro_offset_secs: 0,
             mix_rules: BTreeMap::new(),
-            saved_mashups: Vec::new(),
             lyric_style: LyricStyle::Stacked,
             accent_theme: AccentTheme::Pearl,
             quiz_best_score: 0,
@@ -618,18 +615,6 @@ pub enum Action {
     MixSelectTarget(Option<Item>),
     MixStart(Item),
     MixCancel,
-    SetMixTab(u8),
-    SetMashupBalance(f32),
-    SetMashupOffsetA(u16),
-    SetMashupOffsetB(u16),
-    SetMashupSpeedA(f32),
-    SetMashupSpeedB(f32),
-    SetMashupMode(playback::MashupBlendMode),
-    MashupAutoAlign(Item, Item),
-    MashupStart(playback::SavedMashup),
-    MashupStop,
-    SaveMashup(playback::SavedMashup),
-    RemoveMashup(String),
     BassBoost(bool),
     SpatialAudio(bool),
     SetSoundStyle(SoundStyle),
@@ -841,16 +826,6 @@ pub struct App {
     pub mix_search_results: Vec<Item>,
     pub mix_search_busy: bool,
     mix_search_epoch: u64,
-    pub mix_tab: u8,
-    pub mashup_balance: f32,
-    pub mashup_offset_a: u16,
-    pub mashup_offset_b: u16,
-    pub mashup_speed_a: f32,
-    pub mashup_speed_b: f32,
-    pub mashup_mode: playback::MashupBlendMode,
-    pub mashup_active: Option<playback::SavedMashup>,
-    mashup_player: Option<Player>,
-    mashup_pending_seek_b: Option<u64>,
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
@@ -1055,16 +1030,6 @@ impl App {
             mix_search_results: Vec::new(),
             mix_search_busy: false,
             mix_search_epoch: 0,
-            mix_tab: 0,
-            mashup_balance: 0.5,
-            mashup_offset_a: 0,
-            mashup_offset_b: 0,
-            mashup_speed_a: 1.0,
-            mashup_speed_b: 1.0,
-            mashup_mode: playback::MashupBlendMode::AVocalBBass,
-            mashup_active: None,
-            mashup_player: None,
-            mashup_pending_seek_b: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
@@ -2713,151 +2678,6 @@ impl App {
                 playback.player.restore_level();
                 playback.player.set_filter(self.saved.sound_filter);
             }
-            Action::SetMixTab(tab) => {
-                self.mix_tab = tab.min(1);
-            }
-            Action::SetMashupBalance(val) => {
-                self.mashup_balance = val.clamp(0.0, 1.0);
-                if self.mashup_active.is_some() {
-                    let b = self.mashup_balance;
-                    let va = self.saved.volume * (b * std::f32::consts::FRAC_PI_2).cos();
-                    let vb = self.saved.volume * (b * std::f32::consts::FRAC_PI_2).sin();
-                    playback.player.set_volume(va);
-                    if let Some(db) = self.mashup_player.as_mut() {
-                        db.set_volume(vb);
-                    }
-                    if let Some(m) = self.mashup_active.as_mut() {
-                        m.balance = b;
-                    }
-                }
-            }
-            Action::SetMashupOffsetA(sec) => {
-                self.mashup_offset_a = sec.min(180);
-            }
-            Action::SetMashupOffsetB(sec) => {
-                self.mashup_offset_b = sec.min(180);
-            }
-            Action::SetMashupSpeedA(spd) => {
-                self.mashup_speed_a = spd.clamp(0.80, 1.25);
-                if let Some(m) = self.mashup_active.as_mut() {
-                    m.speed_a = self.mashup_speed_a;
-                    playback.player.set_speed(self.mashup_speed_a);
-                }
-            }
-            Action::SetMashupSpeedB(spd) => {
-                self.mashup_speed_b = spd.clamp(0.80, 1.25);
-                if let Some(m) = self.mashup_active.as_mut() {
-                    m.speed_b = self.mashup_speed_b;
-                    if let Some(db) = self.mashup_player.as_ref() {
-                        db.set_speed(self.mashup_speed_b);
-                    }
-                }
-            }
-            Action::SetMashupMode(mode) => {
-                self.mashup_mode = mode;
-                if let Some(m) = self.mashup_active.as_mut() {
-                    m.blend_mode = mode;
-                    let (ba, fa) = playback::mashup_carve_bands(mode, true);
-                    let (bb, fb) = playback::mashup_carve_bands(mode, false);
-                    playback.player.set_eq_preset(EqPreset::Custom);
-                    playback.player.set_custom_bands(ba);
-                    playback.player.set_filter(fa);
-                    if let Some(db) = self.mashup_player.as_ref() {
-                        db.set_eq_preset(EqPreset::Custom);
-                        db.set_custom_bands(bb);
-                        db.set_filter(fb);
-                    }
-                }
-            }
-            Action::MashupAutoAlign(a, b) => {
-                let s = playback::suggest_mashup_settings(&a, &b);
-                self.mashup_mode = s.blend_mode;
-                self.mashup_offset_a = s.offset_a_secs;
-                self.mashup_offset_b = s.offset_b_secs;
-                self.mashup_speed_a = s.speed_a;
-                self.mashup_speed_b = s.speed_b;
-                self.mashup_balance = s.balance;
-                if self.mashup_active.is_some() {
-                    self.apply(Action::SetMashupMode(s.blend_mode), playback);
-                    self.apply(Action::SetMashupBalance(s.balance), playback);
-                    self.apply(Action::SetMashupSpeedA(s.speed_a), playback);
-                    self.apply(Action::SetMashupSpeedB(s.speed_b), playback);
-                }
-                self.offer(format!("Aligned: {}", s.blend_mode.label()), None, NOTICE_TIME);
-            }
-            Action::MashupStart(mash) => {
-                if !mash.track_a.is_song() || !mash.track_b.is_song() {
-                    return;
-                }
-                self.mix_active = None;
-                self.mix_target = Some(mash.track_b.clone());
-                self.mashup_balance = mash.balance.clamp(0.0, 1.0);
-                self.mashup_offset_a = mash.offset_a_secs.min(180);
-                self.mashup_offset_b = mash.offset_b_secs.min(180);
-                self.mashup_speed_a = mash.speed_a.clamp(0.80, 1.25);
-                self.mashup_speed_b = mash.speed_b.clamp(0.80, 1.25);
-                self.mashup_mode = mash.blend_mode;
-
-                let cur_is_a = self.now_playing().is_some_and(|t| t.video_id == mash.track_a.video_id);
-                if !cur_is_a {
-                    let _ = playback.play(vec![mash.track_a.clone()], 0);
-                }
-                if mash.offset_a_secs > 0 {
-                    playback.player.seek(mash.offset_a_secs as u64 * 1000);
-                }
-                playback.player.set_paused(false);
-
-                let (ba, fa) = playback::mashup_carve_bands(mash.blend_mode, true);
-                let (bb, fb) = playback::mashup_carve_bands(mash.blend_mode, false);
-                let va = self.saved.volume * (self.mashup_balance * std::f32::consts::FRAC_PI_2).cos();
-                let vb = self.saved.volume * (self.mashup_balance * std::f32::consts::FRAC_PI_2).sin();
-
-                playback.player.set_eq_preset(EqPreset::Custom);
-                playback.player.set_custom_bands(ba);
-                playback.player.set_filter(fa);
-                playback.player.set_speed(self.mashup_speed_a);
-                playback.player.set_volume(va);
-
-                let mut deck_b = Player::new(self.yt.clone(), || crate::wake::wake());
-                deck_b.set_even_volume(self.saved.normalize_volume);
-                deck_b.set_eq_preset(EqPreset::Custom);
-                deck_b.set_custom_bands(bb);
-                deck_b.set_filter(fb);
-                deck_b.set_speed(self.mashup_speed_b);
-                deck_b.set_volume(vb);
-                deck_b.set_paused(false);
-                deck_b.load(&mash.track_b.video_id);
-                self.mashup_pending_seek_b = (mash.offset_b_secs > 0).then_some(mash.offset_b_secs as u64 * 1000);
-                self.mashup_player = Some(deck_b);
-                self.mashup_active = Some(mash);
-            }
-            Action::MashupStop => {
-                self.mashup_player = None;
-                self.mashup_active = None;
-                self.mashup_pending_seek_b = None;
-                playback.player.set_eq_preset(self.saved.eq_preset);
-                playback.player.set_custom_bands(self.saved.custom_eq_gains);
-                playback.player.set_filter(self.saved.sound_filter);
-                playback.player.set_speed(self.saved.sound_speed);
-                playback.player.set_volume(self.saved.volume);
-            }
-            Action::SaveMashup(mut mash) => {
-                mash.offset_a_secs = mash.offset_a_secs.min(180);
-                mash.offset_b_secs = mash.offset_b_secs.min(180);
-                mash.speed_a = mash.speed_a.clamp(0.80, 1.25);
-                mash.speed_b = mash.speed_b.clamp(0.80, 1.25);
-                mash.balance = mash.balance.clamp(0.0, 1.0);
-                let title = mash.title.clone();
-                self.saved.saved_mashups.retain(|m| m.id != mash.id);
-                self.saved.saved_mashups.push(mash);
-                if self.saved.saved_mashups.len() > 24 {
-                    self.saved.saved_mashups.remove(0);
-                }
-                self.offer(format!("Saved mashup: {title}"), None, NOTICE_TIME);
-            }
-            Action::RemoveMashup(id) => {
-                self.saved.saved_mashups.retain(|m| m.id != id);
-            }
             Action::SetLyricStyle(style) => self.saved.lyric_style = style,
             Action::ToggleFullscreenLyrics(open) => {
                 self.lyrics_fullscreen = open && self.now_playing().is_some();
@@ -4164,24 +3984,6 @@ impl eframe::App for App {
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
         }
-        if let Some(deck_b) = self.mashup_player.as_ref() {
-            let dur_b = deck_b.status().duration_ms();
-            if let Some(seek_b) = self.mashup_pending_seek_b
-                && dur_b > 0
-            {
-                let safe = seek_b.min(dur_b.saturating_sub(3000));
-                deck_b.seek(safe);
-                self.mashup_pending_seek_b = None;
-            }
-            let want_paused = playback.player.wants_pause();
-            if deck_b.wants_pause() != want_paused {
-                deck_b.set_paused(want_paused);
-            }
-            if deck_b.take_ended() {
-                deck_b.seek(self.mashup_offset_b as u64 * 1000);
-            }
-            ctx.request_repaint_after(Duration::from_millis(120));
-        }
         if let Some(mut active) = self.mix_active.take() {
             let elapsed = active.started_at.elapsed().as_millis() as u64;
             let half = (active.total_ms / 2).max(400);
@@ -4211,7 +4013,7 @@ impl eframe::App for App {
             } else {
                 playback.player.set_filter(self.saved.sound_filter);
             }
-        } else if self.mashup_active.is_none() && self.saved.auto_mix_enabled && self.playing() && self.saved.repeat != Repeat::One {
+        } else if self.saved.auto_mix_enabled && self.playing() && self.saved.repeat != Repeat::One {
             let dur = self.player.duration_ms();
             let pos = self.player.position_ms();
             if let Some(cur) = self.saved.current.and_then(|i| self.saved.queue.get(i)).cloned() {
@@ -4632,16 +4434,6 @@ impl App {
             mix_search_results: Vec::new(),
             mix_search_busy: false,
             mix_search_epoch: 0,
-            mix_tab: 0,
-            mashup_balance: 0.5,
-            mashup_offset_a: 0,
-            mashup_offset_b: 0,
-            mashup_speed_a: 1.0,
-            mashup_speed_b: 1.0,
-            mashup_mode: playback::MashupBlendMode::AVocalBBass,
-            mashup_active: None,
-            mashup_player: None,
-            mashup_pending_seek_b: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: Vec::new(),

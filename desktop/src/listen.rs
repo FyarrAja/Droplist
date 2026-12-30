@@ -136,7 +136,7 @@ impl ListenSession {
             member_token: None,
             host_token: None,
             state: None,
-            status: "Connected to the secure online relay. Share the room code with friends anywhere.".to_owned(),
+            status: String::new(),
             sync_status: "Ready".to_owned(),
             synced_video_id: String::new(),
             pending_seek_ms: None,

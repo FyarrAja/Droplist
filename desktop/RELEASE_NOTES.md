@@ -1,5 +1,3 @@
-- Live 2-Track Mashup ("2 Songs Merged into 1", inspired by overlapped remixes like All Night x TYRANT):
-  - Plays Deck A and Deck B simultaneously with real-time EQ/frequency carving (`Vocal A · Bass B`, `Balanced`, `Vocal B · Bass A`) so vocals and bass stay separated instead of turning muddy
-  - Independent start offsets ("Best Part" cue 0-180s), tempo/speed sliders (0.80x-1.25x), live equal-power A/B balance, Auto-Align, and Save Mix chips to replay any merged pair with one tap
-  - Keeps Smart Auto-Mix End-of-Track Transitions cleanly separated under its own tab
-  - Fixed the Mix & EQ Studio layout overlap on Desktop caused by egui `ui.put` resetting the vertical cursor
+- Removed the 2-track simultaneous Mashup ("2 in 1") feature on Desktop and Android
+- Redesigned **Sound & EQ** into 3 clean tabs (`EQ`, `FX`, `Auto-Mix`): interactive 7-band curve + 3-band quick balance (`Bass`, `Vocal`, `Air`), quick toggles, and dedicated FX & Auto-Mix tabs
+- Listen Together: removed green HTTPS lock / online relay banners and added auto-UPPERCASE + auto-dash (`XXXX-XXXX`) formatting for room codes

@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -107,6 +106,11 @@ private fun avatarTint(seed: String, isHost: Boolean): Color {
         h = ((h xor (b.toLong() and 0xFF)) * 16777619L) and 0xFFFFFFFFL
     }
     return AVATAR_COLORS[(h % AVATAR_COLORS.size).toInt().coerceAtLeast(0)]
+}
+
+private fun formatRoomCode(raw: String): String {
+    val clean = raw.uppercase().filter { it.isLetterOrDigit() }.take(8)
+    return if (clean.length > 4) "${clean.substring(0, 4)}-${clean.substring(4)}" else clean
 }
 
 private fun reactionIcon(kind: String): ImageVector = when (kind) {
@@ -321,17 +325,6 @@ fun TogetherScreen(
                             )
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Rounded.Lock, null, tint = DropfastColors.LiveGreen, modifier = Modifier.size(13.dp))
-                        Text(
-                            "Otomatis memakai koneksi HTTPS terenkripsi",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DropfastColors.Faint
-                        )
-                    }
                 }
             }
 
@@ -352,7 +345,7 @@ fun TogetherScreen(
                         }
                         Column {
                             Text("Buat Room", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                            Text("Otomatis online lewat HTTPS", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
+                            Text("Bagikan kode 8 karakter ke teman", style = MaterialTheme.typography.bodySmall, color = DropfastColors.Faint)
                         }
                     }
                     GlassInput(
@@ -397,7 +390,7 @@ fun TogetherScreen(
                     }
                     GlassInput(
                         value = joinCodeDraft,
-                        onValueChange = { joinCodeDraft = it.uppercase().take(9) },
+                        onValueChange = { joinCodeDraft = formatRoomCode(it) },
                         placeholder = "K7P2-QX9M",
                         centered = true,
                         modifier = Modifier.fillMaxWidth()
@@ -415,6 +408,7 @@ fun TogetherScreen(
                 }
             }
 
+            if (status.isNotBlank()) {
             item {
                 Row(
                     modifier = Modifier
@@ -433,6 +427,7 @@ fun TogetherScreen(
                     )
                     Text(status, style = MaterialTheme.typography.bodySmall, color = if (isError) Color.White else DropfastColors.Muted)
                 }
+            }
             }
         } else {
             item {
@@ -517,7 +512,7 @@ fun TogetherScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.Start
                     ) {
                         Row(
                             modifier = Modifier.softGlass(CircleShape, tintColor = Color(0x5E16161E)).padding(horizontal = 11.dp, vertical = 6.dp),
@@ -527,14 +522,6 @@ fun TogetherScreen(
                             val sColor = if (session.syncStatus.contains("Synced") || session.syncStatus.contains("Host")) DropfastColors.LiveGreen else DropfastColors.WarnAmber
                             Box(Modifier.size(7.dp).clip(CircleShape).background(sColor))
                             Text(session.syncStatus, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, softWrap = false)
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(end = 4.dp)
-                        ) {
-                            Icon(Icons.Rounded.Lock, null, tint = DropfastColors.LiveGreen, modifier = Modifier.size(12.dp))
-                            Text("HTTPS aman", style = MaterialTheme.typography.labelSmall, color = DropfastColors.Faint, maxLines = 1, softWrap = false)
                         }
                     }
                 }

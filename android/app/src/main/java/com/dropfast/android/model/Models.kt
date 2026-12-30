@@ -174,27 +174,6 @@ enum class TransitionMode(val label: String, val defaultSecs: Int) {
 }
 
 @Serializable
-enum class MashupBlendMode(val label: String) {
-    A_VOCAL_B_BASS("Vokal A · Bass B"),
-    BALANCED("Imbang"),
-    B_VOCAL_A_BASS("Vokal B · Bass A")
-}
-
-@Serializable
-data class SavedMashup(
-    val id: String,
-    val title: String,
-    val trackA: TrackItem,
-    val trackB: TrackItem,
-    val offsetASecs: Int = 0,
-    val offsetBSecs: Int = 0,
-    val speedA: Float = 1.0f,
-    val speedB: Float = 1.0f,
-    val balance: Float = 0.5f,
-    val blendMode: MashupBlendMode = MashupBlendMode.A_VOCAL_B_BASS
-)
-
-@Serializable
 data class CustomMixRule(
     val autoMode: Boolean = true,
     val mode: TransitionMode = TransitionMode.SMOOTH,
@@ -237,7 +216,6 @@ data class PersistedLibrary(
     val mixCueInSecs: Int = 0,
     val mixOutroOffsetSecs: Int = 0,
     val customMixRules: Map<String, CustomMixRule> = emptyMap(),
-    val savedMashups: List<SavedMashup> = emptyList(),
     val accentTheme: AccentTheme = AccentTheme.PEARL,
     val lyricStyle: LyricStyle = LyricStyle.KINETIC,
     val blockAiMusic: Boolean = true,
