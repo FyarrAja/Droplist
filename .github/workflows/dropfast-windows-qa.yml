@@ -1,0 +1,38 @@
+name: Dropfast Windows QA v1.1.19
+on:
+  push:
+    branches: ['qa/dropfast-v1.1.19']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust version
+        run: rustc --version
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Updater tests
+        run: cargo test --release --locked update::tests -- --test-threads=1
+      - name: Package Windows EXE
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path ../dist -Force
+          Copy-Item target/release/tubefast.exe ../dist/dropfast.exe
+          $hash = (Get-FileHash ../dist/dropfast.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  dropfast.exe" | Set-Content ../dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content ../dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dropfast-windows-v1.1.19
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
