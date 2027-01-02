@@ -1138,6 +1138,7 @@ fun DropfastRoot(
                     onSetSoundLofi = { playback.setSoundLofi(it) },
                     onSetSound8d = { playback.setSound8d(it) },
                     onSetLyricStyle = { store.setLyricStyle(it) },
+                    onSetLyricsProvider = { playback.setLyricsProvider(it) },
                     onOpenSleepClock = {
                         showPlayer = false
                         showSleepClock = true

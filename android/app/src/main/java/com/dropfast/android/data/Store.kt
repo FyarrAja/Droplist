@@ -9,6 +9,7 @@ import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.SavedEqPreset
 import com.dropfast.android.model.migrateEqBands10
 import com.dropfast.android.model.LyricStyle
+import com.dropfast.android.model.LyricsProvider
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
@@ -298,6 +299,10 @@ class DropfastStore(context: Context) {
 
     fun setAccentTheme(theme: AccentTheme) {
         commit(_state.value.copy(accentTheme = theme))
+    }
+
+    fun setLyricsProvider(provider: LyricsProvider) {
+        commit(_state.value.copy(lyricsProvider = provider))
     }
 
     fun setLyricStyle(style: LyricStyle) {

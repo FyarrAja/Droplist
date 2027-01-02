@@ -131,6 +131,7 @@ import com.dropfast.android.model.BackdropMode
 import com.dropfast.android.model.EQ_BAND_LABELS
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricStyle
+import com.dropfast.android.model.LyricsProvider
 import com.dropfast.android.model.PersistedLibrary
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
@@ -174,6 +175,7 @@ class PlayerSheetActions(
     val onSetSoundLofi: (Boolean) -> Unit = {},
     val onSetSound8d: (Boolean) -> Unit = {},
     val onSetLyricStyle: (LyricStyle) -> Unit = {},
+    val onSetLyricsProvider: (LyricsProvider) -> Unit = {},
     val onOpenSleepClock: () -> Unit = {},
     val onSetNormalize: (Boolean) -> Unit,
     val onSetSleepTimer: (Int?) -> Unit
@@ -206,12 +208,6 @@ fun PlayerSheet(
     val activeVibe = SongVibe(vibePrimary, vibeSecondary, vibeGlow, rawVibe.label)
 
     var mode by rememberSaveable { mutableIntStateOf(if (landscape) 1 else 0) }
-    val hasLyrics = playback.lyrics != null && playback.lyrics.lines.isNotEmpty()
-    LaunchedEffect(track.videoId, playback.lyricsLoading, hasLyrics) {
-        if (mode == 1 && !playback.lyricsLoading && !hasLyrics) {
-            mode = 0
-        }
-    }
 
     val dspTag = remember(library.eqPreset, library.bassBoost, library.spatialAudio) {
         buildList {
@@ -271,7 +267,6 @@ fun PlayerSheet(
                 activeVibe = activeVibe,
                 isLiked = isLiked,
                 dspTag = dspTag,
-                hasLyrics = hasLyrics,
                 mode = mode,
                 sheetHaze = sheetHaze,
                 onModeChange = { mode = it },
@@ -400,6 +395,8 @@ private fun PlayerLandscapeBody(
                         vibe = activeVibe,
                         lyricStyle = library.lyricStyle,
                         onSetLyricStyle = actions.onSetLyricStyle,
+                        lyricsProvider = library.lyricsProvider,
+                        onSetLyricsProvider = actions.onSetLyricsProvider,
                         onSeek = actions.onSeek
                     )
                     2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
@@ -422,7 +419,6 @@ private fun PlayerPortraitBody(
     activeVibe: SongVibe,
     isLiked: Boolean,
     dspTag: String,
-    hasLyrics: Boolean,
     mode: Int,
     sheetHaze: HazeState,
     onModeChange: (Int) -> Unit,
@@ -433,7 +429,7 @@ private fun PlayerPortraitBody(
     val dur = playback.durationMs.coerceAtLeast(1L)
     val liveProgress = (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
     val displayProgress = if (scrubbing) scrubValue else liveProgress
-    val portraitModeIds = if (hasLyrics) listOf(0, 1, 2, 3) else listOf(0, 2, 3)
+    val portraitModeIds = listOf(0, 1, 2, 3)
 
     Column(
         modifier = Modifier
@@ -510,6 +506,8 @@ private fun PlayerPortraitBody(
                     vibe = activeVibe,
                     lyricStyle = library.lyricStyle,
                     onSetLyricStyle = actions.onSetLyricStyle,
+                    lyricsProvider = library.lyricsProvider,
+                    onSetLyricsProvider = actions.onSetLyricsProvider,
                     onSeek = actions.onSeek
                 )
                 2 -> QueuePanel(playback = playback, onPlay = actions.onPlayQueueIndex, onRemove = actions.onRemoveQueueIndex, onMove = actions.onMoveQueueItem)
@@ -559,20 +557,12 @@ private fun PlayerPortraitBody(
                 onCycleRepeat = actions.onCycleRepeat
             )
             Spacer(Modifier.height(14.dp))
-            val segItems = if (hasLyrics) {
-                listOf(
-                    "Cover" to Icons.Rounded.Wallpaper,
-                    "Lirik" to Icons.Rounded.Lyrics,
-                    "Antrean" to Icons.AutoMirrored.Rounded.QueueMusic,
-                    "EQ" to Icons.Rounded.Equalizer
-                )
-            } else {
-                listOf(
-                    "Cover" to Icons.Rounded.Wallpaper,
-                    "Antrean" to Icons.AutoMirrored.Rounded.QueueMusic,
-                    "EQ" to Icons.Rounded.Equalizer
-                )
-            }
+            val segItems = listOf(
+                "Cover" to Icons.Rounded.Wallpaper,
+                "Lirik" to Icons.Rounded.Lyrics,
+                "Antrean" to Icons.AutoMirrored.Rounded.QueueMusic,
+                "EQ" to Icons.Rounded.Equalizer
+            )
             GlassSegmentedControl(
                 items = segItems,
                 selectedIndex = portraitModeIds.indexOf(mode).coerceAtLeast(0),
@@ -730,6 +720,8 @@ private fun LyricsPanel(
     vibe: SongVibe,
     lyricStyle: LyricStyle,
     onSetLyricStyle: (LyricStyle) -> Unit,
+    lyricsProvider: LyricsProvider,
+    onSetLyricsProvider: (LyricsProvider) -> Unit,
     onSeek: (Long) -> Unit
 ) {
     val lyrics = playback.lyrics
@@ -760,6 +752,15 @@ private fun LyricsPanel(
                 }
             }
         }
+
+        GlassSegmentedControl(
+            items = LyricsProvider.entries.map { it.label to null },
+            selectedIndex = lyricsProvider.ordinal,
+            onSelect = { onSetLyricsProvider(LyricsProvider.entries[it]) },
+            height = 34.dp,
+            solidActivePill = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+        )
 
         if (playback.lyricsLoading) {
             Column(

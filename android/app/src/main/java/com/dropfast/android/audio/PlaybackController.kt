@@ -15,6 +15,7 @@ import com.dropfast.android.data.InnerTubeClient
 import com.dropfast.android.data.smartShuffleUpcoming
 import com.dropfast.android.model.EqPreset
 import com.dropfast.android.model.LyricsData
+import com.dropfast.android.model.LyricsProvider
 import com.dropfast.android.model.RepeatMode
 import com.dropfast.android.model.SoundStyle
 import com.dropfast.android.model.StreamInfo
@@ -382,14 +383,21 @@ class PlaybackController(
         }
     }
 
+    fun setLyricsProvider(provider: LyricsProvider) {
+        if (store.state.value.lyricsProvider == provider) return
+        store.setLyricsProvider(provider)
+        _state.value.currentTrack?.let(::fetchLyrics)
+    }
+
     private fun fetchLyrics(track: TrackItem) {
         lyricsJob?.cancel()
         _state.value = _state.value.copy(lyrics = null, lyricsLoading = true)
         lyricsJob = scope.launch {
             val durSec = (track.parsedDurationMs() / 1000L).takeIf { it > 0L }
                 ?: (_state.value.durationMs / 1000L).coerceAtLeast(0L)
-            val res = api.lyrics(track, durSec)
-            if (_state.value.currentTrack?.videoId == track.videoId) {
+            val provider = store.state.value.lyricsProvider
+            val res = api.lyrics(track, durSec, provider)
+            if (isActive && _state.value.currentTrack?.videoId == track.videoId && store.state.value.lyricsProvider == provider) {
                 _state.value = _state.value.copy(lyrics = res.getOrNull(), lyricsLoading = false)
             }
         }

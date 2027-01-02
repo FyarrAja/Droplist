@@ -75,7 +75,25 @@ fn beta_version(agent: &ureq::Agent) -> Option<String> {
 #[allow(dead_code)]
 pub fn latest(agent: &ureq::Agent, beta: bool, current: &str) -> Option<String> {
     let stable = stable_version(agent);
-    newest_offer(current, stable, beta.then(|| beta_version(agent)).flatten())
+    let beta = beta.then(|| beta_version(agent)).flatten();
+    let newest = newest_offer(current, stable.clone(), beta.clone())?;
+    if !cfg!(windows) {
+        return Some(newest);
+    }
+    let installed = sha256_file(&std::env::current_exe().ok()?).ok()?;
+    newest_windows_offer(current, stable, beta, |version| {
+        different_windows_asset(agent, &release_folder(version), &installed)
+    })
+}
+
+fn newest_windows_offer(
+    current: &str,
+    stable: Option<String>,
+    beta: Option<String>,
+    mut has_different_asset: impl FnMut(&str) -> bool,
+) -> Option<String> {
+    let mut different = |candidate| newest_offer(current, candidate, None).filter(|version| has_different_asset(version));
+    newest_offer(current, different(stable), different(beta))
 }
 
 fn release_folder(version: &str) -> String {
@@ -164,6 +182,32 @@ fn listed_checksum<'a>(checksums: &'a str, file: &str) -> Option<&'a str> {
         let complete = checksum.len() == 64 && checksum.chars().all(|c| c.is_ascii_hexdigit());
         (complete && name.trim().trim_start_matches('*') == file).then_some(checksum)
     })
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut block = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut block)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&block[..read]);
+    }
+    Ok(digest.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn different_windows_asset(agent: &ureq::Agent, release: &str, installed: &str) -> bool {
+    let checksums = agent
+        .get(&format!("{release}/{CHECKSUMS}"))
+        .call()
+        .ok()
+        .and_then(|response| response.into_string().ok());
+    checksums
+        .as_deref()
+        .and_then(|manifest| listed_checksum(manifest, PROGRAM))
+        .is_some_and(|expected| !expected.eq_ignore_ascii_case(installed))
 }
 
 fn download(agent: &ureq::Agent, release: &str, asset: &str, into: &Path) -> Result<(), String> {
@@ -428,6 +472,43 @@ mod tests {
         assert_eq!(listed_checksum(&list, "dropfast.exe"), Some(good.as_str()));
         assert_eq!(listed_checksum(&list, "missing.exe"), None);
         assert_eq!(listed_checksum("abc  dropfast.exe", "dropfast.exe"), None);
+    }
+
+    #[test]
+    fn does_not_offer_an_identical_windows_executable_again() {
+        let folder = scratch_storage("windows-update-check");
+        let program = folder.join(PROGRAM);
+        std::fs::write(&program, NEW_PROGRAM).unwrap();
+        let installed = sha256_file(&program).unwrap();
+        assert_eq!(installed, sha256(NEW_PROGRAM));
+        let agent = ureq::agent();
+
+        let same = serve(installed.to_ascii_uppercase());
+        assert!(!different_windows_asset(&agent, &same, &installed));
+
+        let changed = serve(sha256(b"a genuinely newer Windows build"));
+        assert!(different_windows_asset(&agent, &changed, &installed));
+
+        let invalid = serve("missing".to_owned());
+        assert!(!different_windows_asset(&agent, &invalid, &installed));
+
+        let candidate = |version: &str| {
+            let release = match version {
+                "1.1.18" => &same,
+                "1.1.19" => &changed,
+                _ => &invalid,
+            };
+            different_windows_asset(&agent, release, &installed)
+        };
+        assert_eq!(newest_windows_offer("1.1.16", some("1.1.18"), None, candidate), None);
+        assert_eq!(newest_windows_offer("1.1.16", some("1.1.19"), None, candidate), some("1.1.19"));
+        assert_eq!(newest_windows_offer("1.1.19", some("1.1.19"), None, candidate), None);
+        assert_eq!(
+            newest_windows_offer("1.1.16", some("1.1.19"), some("1.1.19-beta.1"), candidate),
+            some("1.1.19")
+        );
+
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

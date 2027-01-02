@@ -296,7 +296,8 @@ fun GlassSegmentedControl(
     solidActivePill: Boolean = false,
     hazeState: HazeState? = null,
     compactIconsOnly: Boolean = false,
-    stacked: Boolean = false
+    stacked: Boolean = false,
+    opaqueBackground: Boolean = false
 ) {
     val outerPad = if (stacked) 5.dp else 4.dp
     val maxIdx = (items.size - 1).coerceAtLeast(0)
@@ -391,9 +392,9 @@ fun GlassSegmentedControl(
         .height(height)
         .then(
             if (hazeState != null) {
-                Modifier.liquidGlass(hazeState, containerShape, tintColor = Color(0x5A141418), blurRadius = 20.dp, rimAlpha = 0.88f, sheenAlpha = 0.14f)
+                Modifier.liquidGlass(hazeState, containerShape, tintColor = Color(0x5A141418), blurRadius = 20.dp, rimAlpha = 0.88f, sheenAlpha = 0.14f, opaque = opaqueBackground)
             } else {
-                Modifier.softGlass(containerShape, tintColor = Color(0x3014141A), rimAlpha = 0.72f, sheenAlpha = 0.11f)
+                Modifier.softGlass(containerShape, tintColor = if (opaqueBackground) Color(0xFF14141A) else Color(0x3014141A), rimAlpha = 0.72f, sheenAlpha = 0.11f)
             }
         )
 
@@ -589,6 +590,7 @@ fun GlassNavBar(
         hazeState = hazeState,
         compactIconsOnly = compact,
         stacked = !compact,
+        opaqueBackground = true,
         modifier = modifier.then(if (compact) Modifier.width(268.dp) else Modifier.fillMaxWidth())
     )
 }
@@ -1196,7 +1198,7 @@ fun MiniPlayerDock(
     Column(
         modifier = modifier
             .shadow(18.dp, shape, ambientColor = Color(0x99000000), spotColor = Color(0xBB000000))
-            .liquidGlass(hazeState, shape, tintColor = Color(0x74121216), blurRadius = 20.dp, rimAlpha = 0.88f, sheenAlpha = 0.14f)
+            .liquidGlass(hazeState, shape, tintColor = Color(0x74121216), blurRadius = 20.dp, rimAlpha = 0.88f, sheenAlpha = 0.14f, opaque = true)
             .pointerInput(track.videoId, hidden) {
                 if (hidden) return@pointerInput
                 detectHorizontalDragGestures(

@@ -186,6 +186,13 @@ enum class AccentTheme(val label: String, val colorHex: Long) {
 }
 
 @Serializable
+enum class LyricsProvider(val label: String) {
+    AUTO("Auto"),
+    YOUTUBE("YouTube Music"),
+    LRCLIB("LRCLIB")
+}
+
+@Serializable
 enum class LyricStyle(val label: String) {
     STACKED("Stacked"),
     KINETIC("Kinetic"),
@@ -227,6 +234,7 @@ data class PersistedLibrary(
     val soundBypass: Boolean = false,
     val accentTheme: AccentTheme = AccentTheme.PEARL,
     val lyricStyle: LyricStyle = LyricStyle.KINETIC,
+    val lyricsProvider: LyricsProvider = LyricsProvider.AUTO,
     val blockAiMusic: Boolean = true,
     val stopOnClose: Boolean = false,
     val normalizeVolume: Boolean = true,

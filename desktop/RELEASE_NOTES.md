@@ -1,4 +1,1 @@
-- **Fixed Listen Together Reaction Stacking (Relay, Desktop & Android)**:
-  - Reactions are now **1 unique active reaction per member per emoji** (click/tap again to toggle off) instead of stacking infinitely from spam clicks
-  - Server-authoritative toggle and cleanup on leave/track change in both the Cloudflare Relay (`dropfast-relay`) and Desktop LAN host
-  - Client-side unique-member deduplication and active highlight for your own reactions on both Desktop and Android
+- Windows updater no longer offers an identical executable again when only the Android release changes.

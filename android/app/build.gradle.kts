@@ -13,8 +13,8 @@ android {
         applicationId = "com.dropfast.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.1.18"
+        versionCode = 20
+        versionName = "1.1.19"
         manifestPlaceholders["ADMOB_APP_ID"] = "ca-app-pub-6464356530138618~1646314920"
         val customRewardedUnit = (project.findProperty("DROPFAST_REWARDED_UNIT_ID") as? String)?.trim().orEmpty()
         val liveRewardedUnit = "ca-app-pub-6464356530138618/3665973603"

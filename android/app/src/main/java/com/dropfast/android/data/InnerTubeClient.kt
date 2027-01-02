@@ -2,6 +2,7 @@ package com.dropfast.android.data
 
 import com.dropfast.android.model.LyricLine
 import com.dropfast.android.model.LyricsData
+import com.dropfast.android.model.LyricsProvider
 import com.dropfast.android.model.SectionBlock
 import com.dropfast.android.model.StreamInfo
 import com.dropfast.android.model.TrackItem
@@ -839,12 +840,9 @@ class InnerTubeClient(private val store: DropfastStore) {
         resolved.ifBlank { null }
     }
 
-    suspend fun lyrics(track: TrackItem, durationSec: Long): Result<LyricsData?> = withContext(Dispatchers.IO) {
+    suspend fun lyrics(track: TrackItem, durationSec: Long, provider: LyricsProvider = LyricsProvider.AUTO): Result<LyricsData?> = withContext(Dispatchers.IO) {
         runCatching {
-            val yt = runCatching { fetchYoutubeLyrics(track.videoId) }.getOrNull()
-            if (yt != null && yt.synced) return@runCatching yt
-            val lrc = runCatching { fetchLrclib(track, durationSec) }.getOrNull()
-            if (lrc != null && (lrc.synced || yt == null)) lrc else yt
+            selectLyrics(provider, { fetchYoutubeLyrics(track.videoId) }, { fetchLrclib(track, durationSec) })
         }
     }
 
